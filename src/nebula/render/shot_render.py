@@ -7,6 +7,7 @@ probe frames spread over the shot, times 2^stops from the shot's exposure keyfra
 """
 
 import contextlib
+import dataclasses
 import fcntl
 import json
 import os
@@ -21,6 +22,7 @@ from nebula.render.colour_data import load_cmf, load_emission_tables
 from nebula.render.director import (
     CODE_DAY,
     DISC_SETTINGS,
+    DISPLAY_SETTINGS,
     GAS_SETTINGS,
     NEBULA_SETTINGS,
     STAR_SETTINGS,
@@ -28,6 +30,7 @@ from nebula.render.director import (
     Shot,
     Timeline,
     fade_factor,
+    nebula_at,
 )
 from nebula.render.frames import to_uint8
 from nebula.render.gas_frames import (
@@ -50,6 +53,7 @@ from nebula.render.inner_disc import (
     EdgeFeed,
     blend_feeds,
     disc_particles,
+    disc_surface,
     edge_feed,
     feed_snapshots,
     triangle_weights,
@@ -161,6 +165,15 @@ def gpu_turn():
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
+def line_look_knobs(nb: dict) -> dict:
+    """march.LineLook keyword settings from merged [nebula] settings (the display-step ones
+    left out; integer switches as int)."""
+    knobs = {k: float(v) for k, v in nb.items() if k not in DISPLAY_SETTINGS}
+    knobs["variety_octaves"] = int(nb["variety_octaves"])
+    knobs["recipe"] = int(nb["recipe"])
+    return knobs
+
+
 class ShotRenderer:
     def __init__(self, shot: Shot, plan: FramePlan, timeline: Timeline, width=None, height=None,
                  n_sub=None, sky=None):  # fmt: skip
@@ -173,8 +186,7 @@ class ShotRenderer:
             lt, lc = chroma_lut(1e3, 1e8, 4096, lam, cmf)
             lines = None
             if shot.nebula is not None:  # Phase 14 N1: emission-line colours (LineLook)
-                nb = {**NEBULA_SETTINGS, **shot.nebula}
-                knobs = {k: float(v) for k, v in nb.items() if k != "saturation"}
+                knobs = line_look_knobs({**NEBULA_SETTINGS, **shot.nebula})
                 lines = LineLook(tables=load_emission_tables(), lam=lam, cmf=cmf, **knobs)
             self.model = RelativisticBlackbody(kappa=shot.kappa, r_cam=float("inf"), log_t=lt,
                                                log_chroma=lc, opacity=shot.opacity,
@@ -184,7 +196,10 @@ class ShotRenderer:
         self.grid = shot.log_grid()  # same grid settings every frame (8.8: no flicker)
         self.stars = {**STAR_SETTINGS, **(shot.stars or {})}
         self.points = self.stars["mode"] == "points"
-        cfg = StarFieldConfig(n_stars=int(self.stars["n_stars"]), cube_stars=not self.points)
+        cfg = StarFieldConfig(n_stars=int(self.stars["n_stars"]), cube_stars=not self.points,
+                              band_style=str(self.stars["band_style"]),
+                              band_colour_amount=float(self.stars["band_colour"]),
+                              band_palette=str(self.stars["band_palette"]))  # fmt: skip
         self.sky = sky if sky is not None else upload_cube_map(build_cube_map(cfg))
         if self.points:  # pinpoint stars: the same catalogue, drawn through the lens map
             st = generate_stars(cfg)
@@ -251,15 +266,35 @@ class ShotRenderer:
         if self.shot.disc is None:
             return None
         dc = {**DISC_SETTINGS, **self.shot.disc}
-        width = float(dc["smooth_days"]) * CODE_DAY
-        ks = feed_snapshots(self.timeline.times, t, width, FEED_STEP_DAYS * CODE_DAY)
-        w = triangle_weights(self.timeline.times[ks], t, width)
-        feed = blend_feeds([self._edge_feed(int(k)) for k in ks], w)
+        if dc["mode"] == "surface":  # drawn as a surface (surface_disc), not as particles
+            return None
+        feed = self._disc_feed(t, dc)
         return disc_particles(feed, self.shot.disc_r_in(), float(dc["r_ref"]),
                               [float(v) for v in dc["taper"]], float(dc["spacing"]),
                               float(dc["stripes"]), int(dc["seed"]), self.shot.spin,
                               float(dc["temperature"]), float(dc["density"]),
                               float(dc["t_stripes"]))  # fmt: skip
+
+    def _disc_feed(self, t: float, dc: dict):
+        """The torus edge feed averaged over smooth_days (triangle weights) around t."""
+        width = float(dc["smooth_days"]) * CODE_DAY
+        ks = feed_snapshots(self.timeline.times, t, width, FEED_STEP_DAYS * CODE_DAY)
+        w = triangle_weights(self.timeline.times[ks], t, width)
+        return blend_feeds([self._edge_feed(int(k)) for k in ks], w)
+
+    def surface_disc(self, t: float):
+        """The round 8 surface disc at sim time t ([disc] mode = "surface"; None otherwise or
+        before the torus forms)."""
+        if self.shot.disc is None:
+            return None
+        dc = {**DISC_SETTINGS, **self.shot.disc}
+        if dc["mode"] != "surface":
+            return None
+        return disc_surface(self._disc_feed(t, dc), self.shot.disc_r_in(), float(dc["r_ref"]),
+                            [float(v) for v in dc["taper"]], float(dc["stripes"]),
+                            int(dc["seed"]), self.shot.spin, float(dc["temperature"]),
+                            float(dc["tau"]), float(dc["t_stripes"]),
+                            float(dc["fine_rings"]))  # fmt: skip
 
     def picture(self, i: int) -> np.ndarray:
         """Linear GPU picture of frame i: grey (H, W, 4) = (gas I, T x star RGB); true colour
@@ -309,7 +344,7 @@ class ShotRenderer:
         rr = int({**GAS_SETTINGS, **(self.shot.gas or {})}["ring_rays"])
         ring = ring_subsample_map(cam, n_ring=rr) if rr and not self._probing else None
         with gpu_turn():  # several render workers share one cloud GPU: one at a time
-            scene = upload_scene(texs, self.model)
+            scene = upload_scene(texs, self.model_at(i))
             pic, _ = render_gas(cam, scene, n_sub=self.n_sub, sky=self.sky, out_mode=mode,
                                 sub_map=ring, spin=self.shot.spin)  # fmt: skip
             node = None
@@ -368,8 +403,29 @@ class ShotRenderer:
                                       strength)  # fmt: skip
         return self.base, self.adapt
 
-    def _saturation(self) -> float:
-        return float({**NEBULA_SETTINGS, **(self.shot.nebula or {})}["saturation"])
+    def _nebula(self, i: int) -> dict:
+        """Merged [nebula] settings at frame i ([[nebula_keys]] over the video)."""
+        return nebula_at(self.shot, float(self.plan.video_t[i]))
+
+    def model_at(self, i: int):
+        """The emission model of frame i: self.model, with the line look of the colour arc at
+        that time when the shot has [[nebula_keys]] (line settings go to the GPU every frame)."""
+        model = self.model
+        if self.shot.nebula_keys and getattr(model, "lines", None) is not None:
+            lines = dataclasses.replace(model.lines, **line_look_knobs(self._nebula(i)))
+            model = dataclasses.replace(model, lines=lines)
+        if self.colour:  # the round 8 surface disc of this frame's time ([disc] mode)
+            disc = self.surface_disc(float(self.plan.sim_t[i]))
+            if disc is not None:
+                model = dataclasses.replace(model, disc=disc)
+        return model
+
+    def _display(self, i: int) -> dict:
+        """compose_colour's display-step settings at frame i (director.DISPLAY_SETTINGS)."""
+        nb = self._nebula(i)
+        return {"saturation": float(nb["saturation"]), "agx": int(nb["agx"]),
+                "punchy": float(nb["punchy"]), "bloom": float(nb["bloom"]),
+                "blue": float(nb["blue"])}  # fmt: skip
 
     def frame(self, i: int) -> np.ndarray:
         """uint8 sRGB frame i."""
@@ -392,10 +448,11 @@ class ShotRenderer:
                 exp,
                 points=pic[..., 8:11],
                 point_exposure=float(self.stars["brightness"]) * omega_pix,
-                saturation=self._saturation(),
+                **self._display(i),
             )
         else:
-            img = (compose_colour if self.colour else compose)(self.picture(i), exp)
+            img = (compose_colour(self.picture(i), exp, **self._display(i)) if self.colour
+                   else compose(self.picture(i), exp))  # fmt: skip
         fade = float(fade_factor(self.plan.video_t[i], self.plan.video_t[-1], self.shot.fade_out))
         if fade < 1.0:  # end fade, in linear light so it darkens evenly (stars too)
             img = to_uint8(srgb_encode(srgb_decode(img / 255.0) * fade))

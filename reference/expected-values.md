@@ -317,6 +317,28 @@ Script `25` (CIE 1931 2° table from `colour-science`, linear interpolation of t
 
 **Hα emissivity, Dong & Draine 2011 fit** j / (n_e n_p) = 2.82 × 10⁻²⁶ T₄^(−0.942 − 0.031 ln T₄) erg cm³ s⁻¹ sr⁻¹: 5,000 K **5.3376606988 × 10⁻²⁶**; 10,000 K **2.82 × 10⁻²⁶**; 20,000 K **1.4461403754 × 10⁻²⁶**. PyNeb's case-B values (4πj/(n_e n_p) / 4π at n_e = 100): 5.321346, 2.813859, 1.437965 × 10⁻²⁶ (fit / PyNeb = 1.0031, 1.0022, 1.0057). Case-B ratios (PyNeb): Hα/Hβ 3.0409, 2.8632, 2.7466 and Hγ/Hβ 0.4584, 0.4683, 0.4755 at 5,000 / 10,000 / 20,000 K; the model uses the 10⁴ K values 2.86 and 0.468 at all T (≤ 6% off in 5,000-20,000 K).
 
+## §13 Round 7 display step: AgX and soft gamut compression (Phase 14 N1, 08-colour-fixes.md)
+
+Script `26` (CIE 1931 2° from `colour-science`; the project's 4-digit XYZ → linear sRGB matrix).
+
+**Gamut-compression limits** = largest distance d = (max − c)/max of a pure palette line in linear sRGB, per channel: R **2.068481** ([O III] 495.89), G **1.127982** (Hγ), B **1.050394** (He I 587.56). Curve (ACES RGC, threshold 0.8, power 1.2): d = 0.5 unchanged; d = limit → **1** (the sRGB edge); with the stored limit 2.068481 (6 decimals): d 0.9 → 0.876099645, d 1.0 → 0.917610858.
+
+**AgX** (three.js port with exact sRGB ↔ Rec.2020 matrices derived from the primaries, D65; linear sRGB in → linear sRGB out, before the gamut step): 0 → 0; greys stay exactly grey (channel spread ≤ 2e-14 over 10⁻⁴–10⁴): 0.01 → 0.0059951523, 0.18 → 0.2145190916, 1 → 0.590159251, 16 → 0.9951080084, 100 → 0.9968786614; (0.3, 0.05, 0.12) → (0.326860924, 0.0889578524, 0.1543637585); (3, 0.5, 1.2) → (0.8865437769, 0.5228178697, 0.6402647621); (30, 5, 12) → (1.0406652198, 0.934078954, 0.9737578385) (path to white; R > 1 is then brought in by the gamut step). three.js's 4-digit matrices differ from the exact ones by ≤ 6.2e-5 and tint greys by ~2e-4.
+
+## §14 Round 7 locked line recipe (08-colour-fixes.md Fix 1, 3, 4)
+
+Script `27` (PyNeb 1.1.32 atoms directly, not the exported table; CIE 1931 2° from `colour-science`).
+
+**Doublet ratios** at 10⁴ K, n_e = 100 cm⁻³: [O III] 4959/5007 **0.3351241242**; [N II] 6548/6584 **0.3398853644**; [S II] 6716/(6716 + 6731) **0.5746704193**.
+
+**Sample** (n_H = 100 cm⁻³, x_H = 1, T = 10⁴ K, r_O3 = 0.5, r_N2 = 0.3, [S II]/[N II] 0.5, He I/Hβ 0.1, fade 1/(1 + (T/3×10⁴)³)), j [W m⁻³ sr⁻¹] in EXT_LINE_NAMES order: Hα 2.9504250000e-23, Hβ 1.0316171329e-23, Hγ 4.8279681818e-24, [O III] 5007 5.1580856643e-24, 4959 1.7285989406e-24, [N II] 6584 8.8512750000e-24, 6548 3.0084188289e-24, [S II] 6716 2.5432829578e-24, 6731 1.8823545422e-24, [O I] ×2 0, [Ne III] ×2 0, He I 1.0316171329e-24, He II 0.
+
+**Fade** 1/(1 + (T/3×10⁴)³): 3×10⁴ K **0.5**; 6×10⁴ K **0.1111111111**; 10⁵ K **0.0262901655**.
+
+**Mix colour** (chromaticity x, y; r_N2 0.3): r_O3 0.5 → **(0.332396, 0.228625)** (soft pink-magenta); r_O3 2.0 → **(0.248438, 0.305706)** (soft teal; the research's Orion mix 0.227, 0.308).
+
+**Smooth weight** quantile for share 0.2: n₀ = **0.8416212336**.
+
 ---
 
 ## §11 Scripts (`reference/scripts/`)
@@ -350,3 +372,5 @@ Plan-time checks, not project code (SciPy/NumPy; `17` needs `colour-science`). R
 | 23_cloud_spread_by_radius | script 11 for any cloud radius (added 2026-10-16, §2c) |
 | 24_crash_by_radius | stream crossing by passage for any radius (from the external review, added 2026-10-16, §2c) |
 | 25_emission_lines | nebula line chromaticities and the Hα fit vs PyNeb (Phase 14 N1, §12; needs colour-science and PyNeb) |
+| 27_locked_lines | round 7 locked line recipe: PyNeb doublet ratios, sample emissivities, fade, mix colours (§14; needs PyNeb, colour-science, SciPy) |
+| 26_display_agx | gamut-compression limits of the nebula palette and AgX sample values (round 7, §13; needs colour-science) |

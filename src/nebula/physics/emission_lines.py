@@ -123,12 +123,19 @@ def line_emissivities_si(n_h, t_k, x_h, x_o3, x_ns, tables, n_cap=1e9, t_fade=4e
     return j * hot_fade(t_k, t_fade, fade_power)[..., None]
 
 
-def line_emission_code(rho_code, t_k, x_h, x_o3, x_ns, tables, gas_units=None, **kw):
+def line_emission_code(rho_code, t_k, x_h, x_o3, x_ns, tables, gas_units=None, n_sat=0.0, **kw):
     """line_emissivities_si for gas of code density rho, as radiance per code length of path
     [W m^-2 sr^-1 per GM/c^2] (the march multiplies by the step's path in code lengths). The
-    rule-4 wrapper: n_H = X rho / m_p with units.GasUnits (default: the runs' gas units)."""
+    rule-4 wrapper: n_H = X rho / m_p with units.GasUnits (default: the runs' gas units).
+
+    n_sat [cm^-3] > 0: line brightness saturation (labelled look cheat, DECISIONS 2026-11-23):
+    the lines are computed at n_H = min(n_H, n_sat), so gas denser than n_sat glows in its
+    lines like gas at n_sat (dense gas becomes opaque to its own line light; without it the
+    n^2 glow of the stream's densest, hot pass outshone everything by ~10^4)."""
     gas_units = gas_units or units.GasUnits()
     n_h = units.X_HYDROGEN * gas_units.density_to_si(np.asarray(rho_code, float)) / units.M_P
+    if n_sat > 0.0:
+        n_h = np.minimum(n_h, n_sat * 1e6)
     j = line_emissivities_si(n_h, t_k, x_h, x_o3, x_ns, tables, **kw)
     return j * gas_units.bh.length_m
 
@@ -153,3 +160,125 @@ def dust_transmission(a_over_av, a_v):
     """Fraction of light passing dust of visual extinction A_V [mag] at wavelengths with
     A(lambda)/A_V = a_over_av: 10^(-0.4 A_V a_over_av) (= exp(-tau), tau = 0.4 ln 10 A)."""
     return 10.0 ** (-0.4 * np.asarray(a_v, float) * np.asarray(a_over_av, float))
+
+
+# ---------------------------------------------------------------- the fifteen-line layout
+#
+# The round 7 locked recipe below emits in this order: the nine lines above, then [O I] 630.03,
+# 636.38, [Ne III] 386.88, 396.75 (kept at zero), He I 587.56 and He II 468.57 (zero). The
+# CCM89 table (ext_a_over_av) has one value per line in this order. (N1b's "extended palette",
+# which gave the zeroed lines their own tags, was retired 2026-11-24: Hiten approved; the
+# research found them invisible or unphysical. data/emission_lines.npz still holds its tables,
+# log_coll2 / log_rec2, unused.)
+EXT_LINE_NAMES = LINE_NAMES + ("OI_6300", "OI_6364", "NeIII_3869", "NeIII_3968", "HeI_5876",
+                               "HeII_4686")  # fmt: skip
+EXT_LINE_WAVE_NM = np.concatenate([LINE_WAVE_NM, [630.03, 636.38, 386.88, 396.75, 587.56, 468.57]])
+
+
+# ---------------------------------------------------------------- locked recipe (round 7)
+#
+# Hiten 2026-11-24 (docs/nebula-plan/08-colour-fixes.md Fix 1; DECISIONS): a line never glows
+# on its own (green-only or violet-only gas was the neon look). Every bit of gas emits one
+# spectrum, all lines together, in observed H II-region proportions; tags only move ratios
+# inside real ranges:
+#   H alpha / H beta 2.86, H gamma / H beta 0.468 (case B, as above)
+#   [O III] 5007 / H beta = r_o3 (0-3; Orion 0.8-2.3, O'Dell et al. 2010; the Galactic Centre's
+#       gas is low excitation, so a low base 0.5 and 1.5-2.5 in teal regions)
+#   [N II] 6584 / H alpha = r_n2 (0.1-0.5, typical H II regions; Osterbrock & Ferland 2006)
+#   [S II] (6716 + 6731) / H alpha = s2_per_n2 r_n2 (0.05-0.3 for s2_per_n2 0.5)
+#   He I 5876 / H beta = r_he1 (Orion 0.04-0.13, O'Dell et al. 2010; 0.1)
+#   [O I], [Ne III] (eye sensitivity ~1e-4: invisible), He II: off
+# Doublet partners in their atomic ratios, from PyNeb's tables at 10^4 K and n_e = 100 cm^-3
+# (doublet_ratios). Same 15-line order as EXT_LINE_NAMES (switched-off lines are zero), so
+# colour (lines_to_xyz with EXT_LINE_WAVE_NM) and dust (CCM89 per line) work unchanged.
+LOCKED_T_REF, LOCKED_N_REF = 1e4, 100.0
+
+
+def doublet_ratios(tables):
+    """([O III] 4959/5007, [N II] 6548/6584, [S II] 6716/(6716 + 6731)) from PyNeb's tables
+    (data order of log_coll) at LOCKED_T_REF, LOCKED_N_REF."""
+    eps = table_lookup(tables["log_coll"], tables["log_t"], tables["log_n"], LOCKED_T_REF,
+                       LOCKED_N_REF)  # fmt: skip
+    return float(eps[1] / eps[0]), float(eps[3] / eps[2]), float(eps[4] / (eps[4] + eps[5]))
+
+
+def locked_emissivities_si(n_h, t_k, r_o3, r_n2, tables, x_h=1.0, s2_per_n2=0.5, r_he1=0.1,
+                           t_fade=3e4, fade_power=3.0):  # fmt: skip
+    """The fifteen line emissivities [W m^-3 sr^-1] (EXT_LINE_NAMES order) of the locked recipe
+    (module notes above): H alpha from the Dong & Draine fit with n_p = x_h n_H, n_e = 1.085 n_p
+    (n_h in m^-3), every other line a fixed or tagged ratio of H alpha or H beta; hot_fade on
+    all. r_o3, r_n2 may be arrays (regional tags)."""
+    nh = np.asarray(n_h, float) * 1e-6  # cm^-3
+    n_p = np.asarray(x_h, float) * nh
+    ha = halpha_emissivity_cgs(t_k, n_p * (1.0 + ABUND["He"]), n_p)
+    hb = ha / HA_HB
+    q_o3, q_n2, f_s2 = doublet_ratios(tables)
+    o3 = np.asarray(r_o3, float) * hb
+    n2 = np.asarray(r_n2, float) * ha
+    s2 = s2_per_n2 * np.asarray(r_n2, float) * ha
+    zero = 0.0 * ha
+    cols = (ha, hb, HG_HB * hb, o3, q_o3 * o3, n2, q_n2 * n2, f_s2 * s2, (1.0 - f_s2) * s2,
+            zero, zero, zero, zero, r_he1 * hb, zero)  # fmt: skip
+    j = np.stack(np.broadcast_arrays(*cols), axis=-1) * ERG_CM3_TO_W_M3
+    return j * hot_fade(t_k, t_fade, fade_power)[..., None]
+
+
+def locked_emission_code(rho_code, t_k, r_o3, r_n2, tables, gas_units=None, n_sat=0.0, **kw):
+    """locked_emissivities_si per code length of path (as line_emission_code, with the same
+    n_sat brightness saturation)."""
+    gas_units = gas_units or units.GasUnits()
+    n_h = units.X_HYDROGEN * gas_units.density_to_si(np.asarray(rho_code, float)) / units.M_P
+    if n_sat > 0.0:
+        n_h = np.minimum(n_h, n_sat * 1e6)
+    return locked_emissivities_si(n_h, t_k, r_o3, r_n2, tables, **kw) * gas_units.bh.length_m
+
+
+def smooth_weight(n, share: float, steepness: float):
+    """Weight in (0, 1) of a regional tag from a noise value n (rms ~1, roughly Gaussian):
+    1 / (1 + exp(-steepness (n - n0))) with n0 the Gaussian quantile leaving ``share`` of the
+    area above it, so ~share of the gas is mostly "on". Smooth (no thresholds): patch edges
+    blend (Fix 5's "smooth weights"). Labelled look (DECISIONS 2026-11-24)."""
+    from scipy.special import ndtri
+
+    n0 = float(ndtri(1.0 - share))
+    return 1.0 / (1.0 + np.exp(-steepness * (np.asarray(n, float) - n0)))
+
+
+def scattered_light_y(y_lines, n_line, n_ref, scatter: float):
+    """Luminance of the scattered-light continuum (Fix 3; labelled look): dust scattering
+    starlight glows in proportion to density (not density squared like the lines), set to
+    ``scatter`` x the lines' own luminance at n_ref. With the lines ~ n^2 at fixed T and
+    ratios, that is scatter y_lines n_ref / n_line (n_line: the density the lines were computed
+    at, capped as they are; any unit); 0 where n_line = 0."""
+    n_line = np.asarray(n_line, float)
+    return np.where(n_line > 0.0, scatter * np.asarray(y_lines, float) * n_ref
+                    / np.maximum(n_line, 1e-300), 0.0)  # fmt: skip
+
+
+def dust_av_thin_capped(a_v, n_h, n_ref, av_max: float):
+    """Visual extinction [mag] of a sample's own dust with the thin-gas cap (Fix 3): min(A_V,
+    av_max) x min(1, n_h / n_ref): dust can't black out gas, and thin gas has little dust
+    column."""
+    return np.minimum(np.asarray(a_v, float), av_max) * np.minimum(
+        1.0, np.asarray(n_h, float) / n_ref
+    )
+
+
+def drama_tint(xyz_cont, xyz_lines_unfaded, weight):
+    """Luminance-preserving tint (Fix 4's drama floor; Hiten approved a tint): the continuum's
+    XYZ (..., 3) moved toward the lines' chromaticity by ``weight``, at the continuum's own Y:
+    (1 - w) C + w Y_C L / Y_L. Unchanged where the lines have no light."""
+    c = np.asarray(xyz_cont, float)
+    lines = np.asarray(xyz_lines_unfaded, float)
+    yl = lines[..., 1:2]
+    target = np.where(yl > 0.0, c[..., 1:2] * lines / np.where(yl > 0.0, yl, 1.0), c)
+    w = np.asarray(weight, float)[..., None] if np.ndim(weight) else float(weight)
+    return (1.0 - w) * c + w * target
+
+
+def hydrogen_density_cm3(rho_code, gas_units=None):
+    """n_H [cm^-3] = X rho / m_p of gas of code density rho (units.GasUnits; default the runs'
+    gas units): the rule-4 conversion the _code wrappers use, for the round 7 look helpers."""
+    gas_units = gas_units or units.GasUnits()
+    rho_si = gas_units.density_to_si(np.asarray(rho_code, float))
+    return units.X_HYDROGEN * rho_si / units.M_P * 1e-6

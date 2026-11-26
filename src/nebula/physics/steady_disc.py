@@ -73,3 +73,37 @@ def circular_gamma_beta_kerr(r, a: float):
     delta = r * r - 2.0 * r + a * a
     v = (r * r - 2.0 * a * np.sqrt(r) + a * a) / (np.sqrt(delta) * (r**1.5 + a))
     return v / np.sqrt(1.0 - v * v)
+
+
+# ---------------------------------------------------------------- the disc as a surface
+#
+# Round 8 (Hiten 2026-11-24: "make the disc more put together and crisp ... fake it"; DECISIONS):
+# the render-time inner disc drawn as an infinitely thin emitting slab in its orbital plane
+# instead of deposited particles (whose thickness the gas grid smeared to ~2 cells). A ray
+# crossing the plane at radius r between the disc's edges adds the slab's light: a blackbody at
+# the observed temperature g T(r) through optical depth tau = tau_perp(r) x (gas-frame path
+# factor) / |cos i| (i: angle between the ray and the disc normal), and dims what lies behind by
+# e^-tau (the transfer step S (1 - e^-tau) of physics.radiative_transfer.transfer_step). The
+# grazing factor 1 / |cos i| is capped at SLAB_MAX_PATH (a real disc has a thickness).
+SLAB_MAX_PATH = 50.0
+
+
+def plane_crossing(a, b, normal):
+    """Fraction s in [0, 1) of the way from a to b where the straight segment crosses the plane
+    through the origin with the given normal (x . n = 0), or NaN if it does not cross (both
+    ends on one side, or b exactly on the plane: counted by the next segment)."""
+    a, b, n = (np.asarray(v, float) for v in (a, b, normal))
+    da, db = float(a @ n), float(b @ n)
+    if da == 0.0:
+        return 0.0
+    if da * db >= 0.0:
+        return float("nan")
+    return da / (da - db)
+
+
+def slab_optical_depth(tau_perp, cos_incl, path_factor=1.0, max_path: float = SLAB_MAX_PATH):
+    """Optical depth of a ray through a thin slab of vertical optical depth tau_perp, crossing
+    at |cos i| = cos_incl to its normal: tau_perp x path_factor / max(|cos i|, 1 / max_path)
+    (path_factor: physics.redshift.gas_frame_path_factor of the slab's gas)."""
+    c = np.maximum(np.abs(np.asarray(cos_incl, float)), 1.0 / max_path)
+    return np.asarray(tau_perp, float) * np.asarray(path_factor, float) / c

@@ -31,9 +31,24 @@ Shot file layout (all times in video seconds unless named ``day``):
     r = 60.0                    # distance from `around` (GM/c^2)
     elev = 20.0                 # degrees above the x-y plane (|elev| <= 80)
     az = 0.0                    # degrees round z; written unwrapped (0, 180, 360 = a full turn)
+                                # or instead of elev/az: dir = [x, y, z], the direction from
+                                # `around` to the camera (any, also over the poles; a shot with
+                                # any dir key follows render.camera_path.direction_curve)
     around = "hole"             # target the position is measured from (default "hole")
     look_at = "hole"            # target the camera looks at (default "hole")
     vfov = 60.0                 # vertical field of view, degrees
+
+    [camera_roll]               # optional: inside [free_from, free_to] (video s) the camera's
+    free_from = 78.0            # up vector is carried along the path (parallel transport,
+    free_to = 108.0             # render.camera_path): the camera may pass over the poles and
+    blend = 2.0                 # the horizon rolls smoothly; outside, up = world z as before,
+                                # with smooth hand-overs of `blend` s at both ends
+
+    [camera_speed]              # optional, with dir keys: inside [from, to] (two key times,
+    from = 78.0                 # video s) the camera moves along a smooth (C2) curve through
+    to = 103.0                  # the keys at a steady angular speed, easing from its arrival
+    ease_in = 4.0               # speed over ease_in s and into its leaving speed over the last
+    ease_out = 3.0              # ease_out s (camera_path.retime; Hiten 2026-11-24: no stops)
 
     [[time]]                    # time warp keyframes: video t -> simulation day, increasing
     t = 0.0
@@ -95,6 +110,12 @@ from nebula import units
 from nebula.physics.orbits import isco_radius
 from nebula.render.bricks import BrickLattice
 from nebula.render.camera import Camera
+from nebula.render.camera_path import (
+    direction_curve,
+    retime,
+    smooth_direction_curve,
+    transported_up,
+)
 from nebula.render.gasgrid import LogSphericalGrid
 
 CODE_DAY = units.DAY / units.BlackHoleUnits().time_s  # one day in code time (GM/c^3)
@@ -114,7 +135,11 @@ CHECK_OVERSAMPLE = 8
 # size_deg: each star's own size (Gaussian sigma on the sky, degrees; 0: exact points). Far below
 # a pixel it still shows as a point, but the hole's magnification stretches it into arcs.
 STAR_SETTINGS = {"mode": "cube", "n_stars": 100_000, "brightness": 1.0, "gamma": 1.0,
-                 "mag_ref": 1.0, "band_exposure": None, "size_deg": 0.0}  # fmt: skip
+                 "mag_ref": 1.0, "band_exposure": None, "size_deg": 0.0,
+                 "band_style": "classic", "band_colour": 1.0,
+                 "band_palette": "warm"}  # fmt: skip
+# band_style "classic" (milestone) or "galaxy" (bulge, dust lanes, star clouds, faint colours;
+# starfield.galaxy_band); band_colour: scales the galaxy band's faint colours (0 = grey)
 
 
 # [gas] look settings (render/gas_look.py; DECISIONS 2026-11-19): h_scale (smoothing length
@@ -134,20 +159,104 @@ GAS_SETTINGS = {"h_scale": 1.0, "shutter": 0.0, "blur_samples": 6, "ring_rays": 
 # of the thickness H; stripes: amplitude of the ring stripes (0 = none); seed: stripe pattern.
 DISC_SETTINGS = {"r_in": None, "edge": [40.0, 60.0], "r_ref": 50.0, "taper": [35.0, 50.0],
                  "smooth_days": 10.0, "spacing": 0.6, "stripes": 0.35, "seed": 7,
-                 "temperature": 1.0, "density": 1.0, "t_stripes": 0.0}  # fmt: skip
+                 "temperature": 1.0, "density": 1.0, "t_stripes": 0.0,
+                 "mode": "particles", "tau": 0.5, "fine_rings": 0.0}  # fmt: skip
+# mode "surface" (round 8; Hiten 2026-11-24 "more put together and crisp"): the disc as a thin
+# emitting slab crossed by the rays (inner_disc.disc_surface, march / gas_march.wgsl DISC):
+# tau = its largest vertical optical depth, fine_rings = fine ring texture (0.6-3% of r);
+# temperature, stripes, t_stripes, taper, r_ref, edge as for the particles
 # [nebula]: Phase 14 N1 emission-line colours (march.LineLook; DECISIONS 2026-11-23); on when the
 # section is present (true colour with opacity "thermal" only). gain: line glow; continuum_mix:
 # 0 = today's continuum, 1 = the thin-gas continuum; x_h, x_o3, x_ns: ionization tags (uniform
 # until N4); n_cap [cm^-3], t_fade [K], fade_power: line model; saturation: colour richness of
 # the gas in the final picture (1 = as rendered; gas_frames.compose_colour). Labelled look knobs.
 NEBULA_SETTINGS = {"gain": 1.0, "continuum_mix": 0.0, "x_h": 1.0, "x_o3": 0.03, "x_ns": 0.3,
-                   "n_cap": 1e3, "t_fade": 4e4, "fade_power": 8.0, "saturation": 1.0}  # fmt: skip
+                   "n_cap": 1e3, "t_fade": 4e4, "fade_power": 8.0, "saturation": 1.0,
+                   "variety": 0.0, "variety_scale": 300.0, "n_sat": 0.0,
+                   "variety_octaves": 1, "dust": 0.0, "agx": 0, "punchy": 0.0,
+                   "bloom": 0.0, "recipe": 0, "o3_base": 0.5, "o3_teal": 2.0,
+                   "teal_share": 0.2, "n2_lo": 0.1, "n2_hi": 0.5, "s2_per_n2": 0.5,
+                   "he1_ratio": 0.1, "scatter": 0.0, "n_ref": 0.0, "albedo": 0.0,
+                   "av_max": 1.0, "drama": 0.0, "blue": 0.0}  # fmt: skip
+# recipe 1 and o3_base ... drama: round 7's locked line recipe and its look (march.LineLook)
+# display step only (gas_frames.compose_colour, render/tone.py), not the line model:
+# agx 0 = Phase 9's luminance filmic curve, 1 = round 7's soft gamut compression + AgX;
+# punchy 0-1 (AgX's Punchy look); bloom 0-0.5 (strength; Hiten/research start 0.04)
+# blue 0-1: display-step grade toward hot blue-white at the same brightness (colour arc's end)
+DISPLAY_SETTINGS = ("saturation", "agx", "punchy", "bloom", "blue")
+# dust (A_V, mag; recipe 1): the emitter's own dust (march.LineLook)
+# variety, variety_scale: regional variety of the tags (march.LineLook; a preview of N4)
 # temperature, density: scale factors on the matched disc (look; inner_disc.disc_particles);
 # t_stripes: ring stripes in temperature
 
 
 class ShotError(ValueError):
     """A shot file that cannot be rendered as written; the message says what to change."""
+
+
+# settings [[nebula_keys]] may change over the video (Hiten 2026-11-24's colour arc: early
+# colourful haze -> bluer as the gas heats -> blue-white at the end); switches stay fixed
+NEBULA_FIXED = ("recipe", "agx", "variety_octaves")
+NEBULA_KEYABLE = tuple(k for k in NEBULA_SETTINGS if k not in NEBULA_FIXED)
+
+
+def check_nebula(nb: dict) -> None:
+    """Raise ShotError unless the merged [nebula] settings nb (NEBULA_SETTINGS + overrides) are
+    valid (also used for each [[nebula_keys]] key)."""
+    if not 0.0 <= float(nb["continuum_mix"]) <= 1.0:
+        raise ShotError("[nebula]: continuum_mix must be 0-1")
+    for key in ("x_h", "x_o3", "x_ns"):
+        if not 0.0 <= float(nb[key]) <= 1.0:
+            raise ShotError(f"[nebula]: {key} must be 0-1")
+    if min(float(nb[k]) for k in ("gain", "n_cap", "t_fade", "fade_power")) <= 0:
+        raise ShotError("[nebula]: gain, n_cap, t_fade and fade_power must be positive")
+    if float(nb["saturation"]) < 0:
+        raise ShotError("[nebula]: saturation must be >= 0")
+    if float(nb["dust"]) < 0:
+        raise ShotError("[nebula]: dust must be >= 0")
+    if int(nb["variety_octaves"]) not in range(1, 5):
+        raise ShotError("[nebula]: variety_octaves must be 1-4")
+    if float(nb["n_sat"]) < 0:
+        raise ShotError("[nebula]: n_sat must be >= 0 (0 = no saturation)")
+    if float(nb["variety"]) < 0 or float(nb["variety_scale"]) <= 0:
+        raise ShotError("[nebula]: variety >= 0 and variety_scale > 0 needed")
+    if nb["agx"] not in (0, 1) or not 0.0 <= float(nb["punchy"]) <= 1.0:
+        raise ShotError("[nebula]: agx must be 0 or 1 and punchy 0-1")
+    if float(nb["punchy"]) > 0 and nb["agx"] != 1:
+        raise ShotError("[nebula]: punchy needs agx = 1")
+    if not 0.0 <= float(nb["bloom"]) <= 0.5:
+        raise ShotError("[nebula]: bloom must be 0-0.5")
+    if not 0.0 <= float(nb["blue"]) <= 1.0:
+        raise ShotError("[nebula]: blue must be 0-1")
+    if nb["recipe"] not in (0, 1):
+        raise ShotError("[nebula]: recipe must be 0 (tables) or 1 (locked ratios)")
+    if not 0.0 <= float(nb["o3_base"]) <= float(nb["o3_teal"]) <= 3.0:
+        raise ShotError("[nebula]: need 0 <= o3_base <= o3_teal <= 3")
+    if not 0.0 < float(nb["teal_share"]) < 1.0:
+        raise ShotError("[nebula]: teal_share must be between 0 and 1")
+    if not 0.0 <= float(nb["n2_lo"]) <= float(nb["n2_hi"]) <= 1.0:
+        raise ShotError("[nebula]: need 0 <= n2_lo <= n2_hi <= 1")
+    for key in ("s2_per_n2", "he1_ratio", "scatter", "n_ref", "av_max"):
+        if float(nb[key]) < 0:
+            raise ShotError(f"[nebula]: {key} must be >= 0")
+    for key in ("albedo", "drama"):
+        if not 0.0 <= float(nb[key]) <= 1.0:
+            raise ShotError(f"[nebula]: {key} must be 0-1")
+    needs_ref = nb["recipe"] == 1 and (float(nb["scatter"]) > 0 or float(nb["dust"]) > 0)
+    if needs_ref and float(nb["n_ref"]) <= 0 and float(nb["n_sat"]) <= 0:
+        raise ShotError("[nebula]: scatter or dust with recipe 1 needs n_ref or n_sat > 0")
+
+
+def nebula_at(shot, vt: float) -> dict:
+    """The merged [nebula] settings at video time vt: NEBULA_SETTINGS, then [nebula], then each
+    setting given in [[nebula_keys]] as a monotone cubic (PCHIP: no overshoot) through the keys
+    that set it, constant before the first and after the last."""
+    nb = {**NEBULA_SETTINGS, **(shot.nebula or {})}
+    for name in NEBULA_KEYABLE:
+        pts = [(float(k["t"]), float(k[name])) for k in (shot.nebula_keys or []) if name in k]
+        if pts:
+            nb[name] = float(_curve([p[0] for p in pts], [p[1] for p in pts])(float(vt)))
+    return nb
 
 
 # ---------------------------------------------------------------- curves
@@ -270,6 +379,9 @@ class Shot:
     disc: dict | None = None  # [disc]: render-time inner disc (DISC_SETTINGS); None = off
     spin: float = 0.0  # hole spin a (Phase 11): Kerr light rays (render_gas spin=) and disc edge
     nebula: dict | None = None  # [nebula]: emission-line colours and look knobs (NEBULA_SETTINGS)
+    camera_roll: dict | None = None  # [camera_roll]: free up-vector window (camera_path.py)
+    camera_speed: dict | None = None  # [camera_speed]: steady-speed window (camera_path.py)
+    nebula_keys: list | None = None  # [[nebula_keys]]: colour settings over the video
 
     def disc_r_in(self) -> float:
         """The inner disc's inner edge: [disc] r_in, or the ISCO of the shot's spin."""
@@ -324,6 +436,9 @@ class Shot:
             disc=d.get("disc"),
             spin=float(d.get("spin", 0.0)),
             nebula=d.get("nebula"),
+            camera_roll=d.get("camera_roll"),
+            camera_speed=d.get("camera_speed"),
+            nebula_keys=d.get("nebula_keys"),
         )  # fmt: skip
         shot.validate()
         return shot
@@ -368,6 +483,12 @@ class Shot:
             st = {**STAR_SETTINGS, **self.stars}
             if st["mode"] not in ("cube", "points"):
                 raise ShotError(f'[stars]: mode = {st["mode"]!r}: use "cube" or "points"')
+            if st["band_style"] not in ("classic", "galaxy"):
+                raise ShotError('[stars]: band_style must be "classic" or "galaxy"')
+            if not 0.0 <= float(st["band_colour"]) <= 3.0:
+                raise ShotError("[stars]: band_colour must be 0-3")
+            if st["band_palette"] not in ("warm", "cool"):
+                raise ShotError('[stars]: band_palette must be "warm" or "cool"')
             if st["mode"] == "points" and self.colour != "true":
                 raise ShotError('[stars]: mode = "points" needs colour = "true"')
             if not 0.0 < float(st["gamma"]) <= 1.0:
@@ -394,15 +515,44 @@ class Shot:
             nb = {**NEBULA_SETTINGS, **self.nebula}
             if self.colour != "true" or self.opacity != "thermal":
                 raise ShotError('[nebula] needs colour = "true" and opacity = "thermal"')
-            if not 0.0 <= float(nb["continuum_mix"]) <= 1.0:
-                raise ShotError("[nebula]: continuum_mix must be 0-1")
-            for key in ("x_h", "x_o3", "x_ns"):
-                if not 0.0 <= float(nb[key]) <= 1.0:
-                    raise ShotError(f"[nebula]: {key} must be 0-1")
-            if min(float(nb[k]) for k in ("gain", "n_cap", "t_fade", "fade_power")) <= 0:
-                raise ShotError("[nebula]: gain, n_cap, t_fade and fade_power must be positive")
-            if float(nb["saturation"]) < 0:
-                raise ShotError("[nebula]: saturation must be >= 0")
+            check_nebula(nb)
+        if self.nebula_keys is not None:
+            if self.nebula is None:
+                raise ShotError("[[nebula_keys]] needs a [nebula] section")
+            kt = [float(k.get("t", -1.0)) for k in self.nebula_keys]
+            if any(t < 0 or t > self.duration for t in kt) or np.any(np.diff(kt) <= 0):
+                raise ShotError("[[nebula_keys]]: t must increase, within 0-duration")
+            for k in self.nebula_keys:
+                bad = set(k) - set(NEBULA_KEYABLE) - {"t"}
+                if bad:
+                    raise ShotError(f"[[nebula_keys]] t = {k['t']}: settings {sorted(bad)} can't "
+                                    "change over time (or are unknown)")  # fmt: skip
+            for t in kt:
+                check_nebula(nebula_at(self, t))
+        if self.camera_roll is not None:
+            bad = set(self.camera_roll) - {"free_from", "free_to", "blend"}
+            if bad:
+                raise ShotError(f"[camera_roll]: unknown settings {sorted(bad)}")
+            cr = self.camera_roll
+            a, b = float(cr.get("free_from", 0.0)), float(cr.get("free_to", self.duration))
+            if not (0.0 <= a < b <= self.duration) or float(cr.get("blend", 2.0)) < 0:
+                raise ShotError(
+                    "[camera_roll]: need 0 <= free_from < free_to <= duration and blend >= 0"
+                )
+        if self.camera_speed is not None:
+            cs = self.camera_speed
+            bad = set(cs) - {"from", "to", "ease_in", "ease_out"}
+            if bad:
+                raise ShotError(f"[camera_speed]: unknown settings {sorted(bad)}")
+            if not any("dir" in k for k in self.camera):
+                raise ShotError("[camera_speed] needs dir keys in [[camera]]")
+            kt = [float(k["t"]) for k in self.camera]
+            a, b = float(cs.get("from", -1)), float(cs.get("to", -1))
+            if a not in kt or b not in kt or not a < b:
+                raise ShotError("[camera_speed]: from and to must be two [[camera]] key times")
+            e_in, e_out = float(cs.get("ease_in", 0.0)), float(cs.get("ease_out", 0.0))
+            if e_in < 0 or e_out < 0 or e_in + e_out > b - a:
+                raise ShotError("[camera_speed]: need ease_in, ease_out >= 0 within the window")
         if not 0.0 <= self.spin < 1.0:
             raise ShotError(f"spin = {self.spin}: use 0 <= spin < 1")
         if self.disc is not None:
@@ -419,6 +569,12 @@ class Shot:
                 raise ShotError("[disc]: r_ref > r_in and smooth_days > 0 needed")
             if float(dc["temperature"]) <= 0 or float(dc["density"]) <= 0:
                 raise ShotError("[disc]: temperature and density scales must be positive")
+            if dc["mode"] not in ("particles", "surface"):
+                raise ShotError('[disc]: mode must be "particles" or "surface"')
+            if dc["mode"] == "surface" and self.colour != "true":
+                raise ShotError('[disc]: mode = "surface" needs colour = "true"')
+            if float(dc["tau"]) <= 0 or not 0.0 <= float(dc["fine_rings"]) < 1.0:
+                raise ShotError("[disc]: tau > 0 and 0 <= fine_rings < 1 needed")
             if not 0.0 <= float(dc["t_stripes"]) < 1.0:
                 raise ShotError("[disc]: t_stripes 0-1 (less than 1)")
             if not 0.1 <= float(dc["spacing"]) <= 2.0 or not 0.0 <= float(dc["stripes"]) < 1.0:
@@ -459,11 +615,20 @@ class Shot:
         if any(b <= a for a, b in zip(days[:-1], days[1:], strict=False)):
             raise ShotError(f"[[time]]: days must increase strictly ({days})")
         for k in self.camera:
-            for key in ("r", "elev", "az"):
-                if key not in k:
-                    raise ShotError(f"[[camera]] at t = {k.get('t')}: missing {key}")
-            if abs(float(k["elev"])) > ELEV_MAX:
-                raise ShotError(f"[[camera]] at t = {k['t']}: |elev| must be <= {ELEV_MAX}")
+            if "r" not in k:
+                raise ShotError(f"[[camera]] at t = {k.get('t')}: missing r")
+            if "dir" in k:
+                if "elev" in k or "az" in k:
+                    raise ShotError(f"[[camera]] at t = {k['t']}: give dir or elev/az, not both")
+                d = np.asarray(k["dir"], float)
+                if d.shape != (3,) or not np.linalg.norm(d) > 0:
+                    raise ShotError(f"[[camera]] at t = {k['t']}: dir must be a nonzero [x, y, z]")
+            else:
+                for key in ("elev", "az"):
+                    if key not in k:
+                        raise ShotError(f"[[camera]] at t = {k.get('t')}: missing {key}")
+                if abs(float(k["elev"])) > ELEV_MAX:
+                    raise ShotError(f"[[camera]] at t = {k['t']}: |elev| must be <= {ELEV_MAX}")
             if k.get("around", "hole") == "hole" and float(k["r"]) < R_CAMERA_MIN:
                 raise ShotError(f"[[camera]] at t = {k['t']}: r = {k['r']} < {R_CAMERA_MIN}")
             for role in ("around", "look_at"):
@@ -494,6 +659,7 @@ class FramePlan:
     stops: np.ndarray
     box_centres: np.ndarray = field(default_factory=lambda: np.zeros((0, 0, 3)))  # (n, boxes, 3)
     box_sizes: np.ndarray | None = None  # (n, boxes); None in plans saved before size_by_day
+    up: np.ndarray | None = None  # (n, 3) camera up vectors ([camera_roll]); None: world z
 
     def boxes(self, i: int, shot: "Shot") -> list[dict]:
         """Detail boxes of frame i as gasgrid.CartesianBox keyword dicts."""
@@ -505,8 +671,10 @@ class FramePlan:
         return out
 
     def camera(self, i: int, width: int, height: int) -> Camera:
+        up = (0.0, 0.0, 1.0) if self.up is None else tuple(float(c) for c in self.up[i])
         return Camera(position=tuple(self.position[i]), look_at=tuple(self.look_at[i]),
-                      vfov_deg=float(self.vfov[i]), width=width, height=height)  # fmt: skip
+                      vfov_deg=float(self.vfov[i]), width=width, height=height,
+                      up=up)  # fmt: skip
 
     def save(self, path):
         np.savez(path, **{k: v for k, v in self.__dict__.items() if v is not None})
@@ -556,8 +724,10 @@ def _blended(keys, role, tracks, vt, sim_t):
 def _sample(shot: Shot, vt, tracks):
     kt = [float(k["t"]) for k in shot.camera]
     log_r = _curve(kt, [np.log(float(k["r"])) for k in shot.camera])
-    elev = _curve(kt, [float(k["elev"]) for k in shot.camera])
-    az = _curve(kt, [float(k["az"]) for k in shot.camera])
+    free_dirs = any("dir" in k for k in shot.camera)
+    if not free_dirs:
+        elev = _curve(kt, [float(k["elev"]) for k in shot.camera])
+        az = _curve(kt, [float(k["az"]) for k in shot.camera])
     vfov = _curve(kt, [float(k.get("vfov", 60.0)) for k in shot.camera])
     warp = _curve([float(k["t"]) for k in shot.time], [float(k["day"]) for k in shot.time])
     if shot.exposure:
@@ -567,9 +737,46 @@ def _sample(shot: Shot, vt, tracks):
         stops = np.zeros_like(vt)
     sim_t = warp(vt) * CODE_DAY
     anchor = _blended(shot.camera, "around", tracks, vt, sim_t)
-    pos = anchor + spherical(np.exp(log_r(vt)), elev(vt), az(vt))
+    tau = vt
+    if free_dirs:  # any dir key: the whole path through direction vectors (camera_path)
+        curve = _direction_path(shot)
+        tau = path_parameter(shot, vt, curve)
+        pos = anchor + np.exp(log_r(tau))[:, None] * curve(tau)
+    else:
+        pos = anchor + spherical(np.exp(log_r(vt)), elev(vt), az(vt))
     look = _blended(shot.camera, "look_at", tracks, vt, sim_t)
-    return sim_t, pos, look, vfov(vt), stops
+    return sim_t, pos, look, vfov(tau), stops
+
+
+def _direction_path(shot: Shot):
+    """The shot's direction curve (callable tau -> unit vectors): PCHIP through the dir keys
+    (camera_path.direction_curve) or, with [camera_speed], the smooth C2 curve."""
+    kt = [float(k["t"]) for k in shot.camera]
+    dirs = [
+        np.asarray(k["dir"], float)
+        if "dir" in k
+        else spherical(1.0, float(k["elev"]), float(k["az"]))
+        for k in shot.camera
+    ]
+    if shot.camera_speed is not None:
+        return smooth_direction_curve(kt, dirs)
+    return lambda tau: direction_curve(kt, dirs, np.atleast_1d(tau))
+
+
+def path_parameter(shot: Shot, vt, curve=None):
+    """The curve parameter tau at video times vt: vt itself, except inside [camera_speed]'s
+    window, where camera_path.retime moves the camera at a steady angular speed. The distance
+    (r) and field of view follow tau too, so the zoom keeps pace with the re-timed path."""
+    vt = np.asarray(vt, float)
+    if shot.camera_speed is None:
+        return vt
+    cs = shot.camera_speed
+    a, b = float(cs["from"]), float(cs["to"])
+    curve = curve or _direction_path(shot)
+    tau_of_t, _, _, _ = retime(curve, a, b, float(cs.get("ease_in", 0.0)),
+                               float(cs.get("ease_out", 0.0)))  # fmt: skip
+    inside = (vt > a) & (vt < b)
+    return np.where(inside, tau_of_t(vt), vt)
 
 
 def plan_frames(shot: Shot, timeline: Timeline) -> FramePlan:
@@ -594,7 +801,7 @@ def plan_frames(shot: Shot, timeline: Timeline) -> FramePlan:
     dist = np.linalg.norm(fwd, axis=1)
     if dist.min() < 1e-6:
         raise ShotError(f"camera sits on its look-at point at t = {fine[np.argmin(dist)]:.2f} s")
-    vert = np.abs(fwd[:, 2]) / dist
+    vert = np.abs(fwd[:, 2]) / dist * (roll_weight(shot, fine) < 1.0)  # free window: no limit
     if vert.max() > VERTICAL_LIMIT:
         raise ShotError(f"camera looks almost straight up or down at t = "
                         f"{fine[np.argmax(vert)]:.2f} s: lower the elevation")  # fmt: skip
@@ -612,7 +819,69 @@ def plan_frames(shot: Shot, timeline: Timeline) -> FramePlan:
     sim_t, pos, look, vfov, stops = _sample(shot, vt, tracks)
     sim_t = np.clip(sim_t, t_lo, t_hi)
     return FramePlan(vt, sim_t, pos, look, vfov, stops, _box_centres(shot, tracks, sim_t),
-                     box_sizes(shot, sim_t))  # fmt: skip
+                     box_sizes(shot, sim_t), camera_up(shot, vt, look - pos))  # fmt: skip
+
+
+def roll_weight(shot: Shot, vt) -> np.ndarray:
+    """1 inside [camera_roll]'s free window, 0 outside, smoothstep hand-overs of `blend` s
+    (the first `blend` s inside each end of the window); 0 everywhere without the section."""
+    vt = np.asarray(vt, float)
+    if shot.camera_roll is None:
+        return np.zeros_like(vt)
+    cr = shot.camera_roll
+    a, b = float(cr.get("free_from", 0.0)), float(cr.get("free_to", shot.duration))
+    bl = float(cr.get("blend", 2.0))
+    if bl <= 0:
+        return ((vt >= a) & (vt <= b)).astype(float)
+    up_in = smoothstep(np.clip((vt - a) / bl, 0.0, 1.0)) if a > 0 else (vt >= a) * 1.0
+    down = smoothstep(np.clip((b - vt) / bl, 0.0, 1.0)) if b < shot.duration else (vt <= b) * 1.0
+    return np.where((vt < a) | (vt > b), 0.0, np.minimum(up_in, down))
+
+
+def camera_up(shot: Shot, vt, forward) -> np.ndarray | None:
+    """Up vectors per frame: world z (projected) outside the free window, the transported up
+    (camera_path.transported_up, started from world z at the window's first frame) inside,
+    blended by roll_weight (normalised lerp, then made perpendicular to the view). None
+    without [camera_roll] (Camera's default world z)."""
+    if shot.camera_roll is None:
+        return None
+    f = forward / np.linalg.norm(forward, axis=1, keepdims=True)
+    w = roll_weight(shot, vt)
+    world = np.array([0.0, 0.0, 1.0])
+    up_world = world - (f @ world)[:, None] * f
+    nw = np.linalg.norm(up_world, axis=1, keepdims=True)
+    up_world = np.where(nw > 1e-9, up_world / np.maximum(nw, 1e-300), 0.0)
+    up = up_world.copy()
+    inside = np.nonzero(w > 0)[0]
+    if len(inside):
+        i0 = inside[0]
+        tr = transported_up(f[i0:], up0=up_world[i0] if nw[i0, 0] > 1e-9 else (1.0, 0.0, 0.0))
+        fs, uw = f[i0:], up_world[i0:]
+        # signed roll from the transported up to world up, about the view axis; the camera is
+        # turned by (1 - w) of it (a smooth roll, also when the two are nearly opposite: a
+        # straight blend of opposite vectors passes through zero and snaps)
+        phi = np.arctan2(np.sum(np.cross(tr, uw) * fs, axis=1), np.sum(tr * uw, axis=1))
+        ang = (1.0 - w[i0:]) * np.where(np.any(uw != 0, axis=1), phi, 0.0)
+        rolled = tr * np.cos(ang)[:, None] + np.cross(fs, tr) * np.sin(ang)[:, None]
+        up[i0:] = rolled / np.linalg.norm(rolled, axis=1, keepdims=True)
+    return up
+
+
+def hand_over_roll(shot: Shot, vt, forward) -> float:
+    """Degrees the camera rolls back to world up in the hand-over at the free window's end
+    (0 without [camera_roll] or when the window runs to the end of the shot): a large value
+    (> ~90) needs a long `blend` to look graceful."""
+    if shot.camera_roll is None or roll_weight(shot, vt)[-1] > 0:
+        return 0.0
+    f = forward / np.linalg.norm(forward, axis=1, keepdims=True)
+    w = roll_weight(shot, vt)
+    i0 = int(np.nonzero(w > 0)[0][0])
+    j = int(np.nonzero(w > 0)[0][-1])
+    world = np.array([0.0, 0.0, 1.0])
+    uw = world - (f[i0] @ world) * f[i0]
+    tr = transported_up(f[i0 : j + 1], up0=uw / np.linalg.norm(uw))[-1]
+    ue = world - (f[j] @ world) * f[j]
+    return float(np.degrees(np.arccos(np.clip(tr @ (ue / np.linalg.norm(ue)), -1.0, 1.0))))
 
 
 def box_sizes(shot: Shot, sim_t) -> np.ndarray:

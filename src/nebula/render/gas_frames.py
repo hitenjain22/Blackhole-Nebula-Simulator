@@ -11,6 +11,7 @@ frames.to_png_array.
 """
 
 from dataclasses import dataclass
+from functools import cache
 
 import matplotlib
 import numpy as np
@@ -57,8 +58,25 @@ def compose(picture: np.ndarray, exposure: Exposure) -> np.ndarray:
     return to_uint8(srgb_encode(np.clip(gas + stars, 0.0, 1.0)))
 
 
+BLUE_GRADE_K = 1e5  # the colour arc's end: gas this hot glows blue-white (blackbody colour)
+
+
+@cache
+def blue_grade_target() -> np.ndarray:
+    """Linear sRGB of a BLUE_GRADE_K blackbody with luminance 1 (render.tone.blue_grade)."""
+    from nebula.physics.colour import blackbody_xyz_si, xyz_to_linear_srgb
+    from nebula.render import tone
+    from nebula.render.colour_data import load_cmf
+
+    lam, cmf = load_cmf()
+    rgb = xyz_to_linear_srgb(blackbody_xyz_si(BLUE_GRADE_K, lam, cmf))
+    return rgb / float(tone.luminance(rgb))
+
+
 def compose_colour(picture: np.ndarray, exposure: Exposure, points=None,
-                   point_exposure: float = 0.0, saturation: float = 1.0) -> np.ndarray:  # fmt: skip
+                   point_exposure: float = 0.0, saturation: float = 1.0, agx: int = 0,
+                   punchy: float = 0.0, bloom: float = 0.0,
+                   blue: float = 0.0) -> np.ndarray:  # fmt: skip
     """Phase 9 GPU picture (H, W, 8) = (X, Y, Z, bolometric, T x star RGB, 0) -> uint8 sRGB.
     ``points``: (H, W, 3) pinpoint-star radiance (render/point_stars.py), added to the cube's
     sky (then the Milky Way band only) before the stars' tone curve, at ``point_exposure``.
@@ -66,16 +84,28 @@ def compose_colour(picture: np.ndarray, exposure: Exposure, points=None,
     Gas: CIE XYZ -> linear sRGB (physics.colour.xyz_to_linear_srgb), times the exposure, then
     the hue-preserving tone curve and gamut step of render.tone (true colour, phase-09 9.5).
     Stars: as in Phase 8 (frames.tone_map, already dimmed by the gas on the GPU), added in
-    linear light; their brightness is an artistic multiplier (9.5)."""
+    linear light; their brightness is an artistic multiplier (9.5).
+
+    Round 7 (render/tone.py; labelled look, DECISIONS 2026-11-24): ``bloom`` > 0 adds the
+    energy-conserving glow to the exposed gas light; ``agx`` 1 replaces the luminance curve and
+    least desaturation with soft gamut compression + AgX (``punchy``: its Punchy look); ``blue``
+    grades the gas toward hot blue-white (BLUE_GRADE_K blackbody) at the same luminance."""
     from nebula.physics.colour import xyz_to_linear_srgb
-    from nebula.render.tone import to_gamut
-    from nebula.render.tone import tone_map as tone_luminance
+    from nebula.render import tone
 
     rgb = xyz_to_linear_srgb(picture[..., 0:3])
     if saturation != 1.0:
         y = picture[..., 1:2]
         rgb = y + saturation * (rgb - y)
-    gas = to_gamut(tone_luminance(rgb * exposure.gas))
+    lin = rgb * exposure.gas
+    if blue > 0.0:
+        lin = tone.blue_grade(lin, blue, blue_grade_target())
+    if bloom > 0.0:
+        lin = tone.bloom(lin, bloom)
+    if agx:
+        gas = tone.display_agx(lin, punchy)
+    else:
+        gas = tone.to_gamut(tone.tone_map(lin))
     sky = picture[..., 4:7] * exposure.stars
     if points is not None:
         sky = sky + np.asarray(points) * point_exposure

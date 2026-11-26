@@ -4,10 +4,14 @@ fraction of a second per frame, so a path can be tried and changed in minutes). 
 camera paths only; the real look comes from scripts/render_trailer.py.
 
     uv run python scripts/path_preview.py configs/shots/continuous.toml [scale=1] [every=1]
-        [tag=] [from=SECONDS] [adapt=1]
+        [tag=] [from=SECONDS] [adapt=1] [lens=1]
 
 from: start the preview at this video time; adapt=1: the brightness scale follows the gas
 slowly (~1 s) instead of being fixed by the first frame (long shots whose gas spreads out).
+lens=1 (Hiten 2026-11-24): each gas dot drawn where the hole's gravity bends it to, with its
+secondary image on the far side of the shadow (physics.geodesics.schw_point_images; a
+non-spinning hole: spin shifts things slightly; ray tables shared by frames whose camera
+distance is within 2%). Dots only: no gas glow, colours or lensed stars.
 
 Writes outputs/checks/path_<shot>[_tag].mp4, a frame sheet path_<shot>[_tag]_sheet.png, and
 prints the director's camera checks (nearest gas, camera inside gas)."""
@@ -77,33 +81,91 @@ def colour(temp):
     return stops[i] * (1 - f) + stops[i + 1] * f
 
 
-def frame(cam, x, temp, w, h, level):
+LENS_TABLES = {}
+LENS_BIN = 0.02  # ray tables shared by camera distances within 2%
+LENS_MAX_POINTS = 25_000  # gas dots lensed per frame (a fixed random subset beyond this)
+LENS_RAYS = 300  # rays per table (the physics default 600; a preview needs fewer)
+LENS_CHUNK = 6_000
+SECONDARY_WEIGHT = 0.5  # secondary images drawn fainter (they are demagnified)
+
+
+def lensed_dots(cam, x, temp):
+    """(view directions (k, 3), temperatures (k,), weights (k,)) of the gas dots' images."""
+    from nebula.physics.geodesics import schw_image_table, schw_point_images
+
+    pos = np.asarray(cam.position, float)
+    big_d = float(np.linalg.norm(pos))
+    key = int(round(np.log(big_d) / LENS_BIN))
+    if key not in LENS_TABLES:
+        LENS_TABLES[key] = schw_image_table(float(np.exp(key * LENS_BIN)), n_psi=LENS_RAYS)
+    tab = LENS_TABLES[key]
+    if len(x) > LENS_MAX_POINTS:
+        sel = np.random.default_rng(0).choice(len(x), LENS_MAX_POINTS, replace=False)
+        x, temp = x[sel], temp[sel]
+    e1 = pos / big_d
+    r = np.linalg.norm(x, axis=1)
+    ok = r > 2.05
+    x, temp, r = x[ok], temp[ok], r[ok]
+    along = x @ e1
+    big_phi = np.arccos(np.clip(along / r, -1.0, 1.0))
+    perp = x - along[:, None] * e1
+    perp /= np.maximum(np.linalg.norm(perp, axis=1), 1e-12)[:, None]
+    dirs, temps, wts = [], [], []
+    for a in range(0, len(r), LENS_CHUNK):
+        b = a + LENS_CHUNK
+        idx, psi, side = schw_point_images(tab, r[a:b], big_phi[a:b])
+        idx = idx + a
+        dirs.append(np.cos(psi)[:, None] * -e1 + (np.sin(psi) * side)[:, None] * perp[idx])
+        temps.append(temp[idx])
+        wts.append(np.where(side > 0, 1.0, SECONDARY_WEIGHT))
+    scale = 1.0 if len(ok) <= LENS_MAX_POINTS else len(ok) / LENS_MAX_POINTS
+    return np.concatenate(dirs), np.concatenate(temps), np.concatenate(wts) * scale
+
+
+def frame(cam, x, temp, w, h, level, lens=False):
     """uint8 frame: mass per pixel (log, fixed `level`) coloured by mass-weighted temperature."""
-    d = x - np.asarray(cam.position)
-    z = d @ cam.forward
-    front = z > 1e-3
-    px, py = cam.pixel_of_direction(d[front] / np.linalg.norm(d[front], axis=1)[:, None])
-    t, dist = temp[front], np.linalg.norm(d[front], axis=1)
-    # the hole hides gas behind its shadow (straight-line view: no lensing in this preview)
     hd = -np.asarray(cam.position)
     hdist = np.linalg.norm(hd)
     hx, hy = cam.pixel_of_direction(hd / hdist)
-    rad = np.arcsin(min(B_SHADOW / hdist, 1.0)) / np.radians(cam.vfov_deg) * h
-    behind = (dist > hdist) & ((px - hx) ** 2 + (py - hy) ** 2 < rad**2)
-    keep = (px >= 0) & (px < w) & (py >= 0) & (py < h) & ~behind
+    rad = np.arcsin(min(B_SHADOW / hdist * np.sqrt(1.0 - 2.0 / hdist), 1.0))
+    rad = rad / np.radians(cam.vfov_deg) * h
+    if lens:  # images through the bent rays: points behind the shadow have none
+        dirs, t, wt = lensed_dots(cam, x, temp)
+        front = dirs @ cam.forward > 1e-3
+        px, py = cam.pixel_of_direction(dirs[front])
+        t, wt = t[front], wt[front]
+        keep = (px >= 0) & (px < w) & (py >= 0) & (py < h)
+    else:
+        d = x - np.asarray(cam.position)
+        z = d @ cam.forward
+        front = z > 1e-3
+        px, py = cam.pixel_of_direction(d[front] / np.linalg.norm(d[front], axis=1)[:, None])
+        t, dist = temp[front], np.linalg.norm(d[front], axis=1)
+        wt = np.ones(len(t))
+        # the hole hides gas behind its shadow (straight-line view: no lensing)
+        behind = (dist > hdist) & ((px - hx) ** 2 + (py - hy) ** 2 < rad**2)
+        keep = (px >= 0) & (px < w) & (py >= 0) & (py < h) & ~behind
     ix, iy = px[keep].astype(int), py[keep].astype(int)
     mass = np.zeros((h, w))
-    np.add.at(mass, (iy, ix), 1.0)
+    np.add.at(mass, (iy, ix), wt[keep])
     tsum = np.zeros((h, w))
-    np.add.at(tsum, (iy, ix), t[keep])
+    np.add.at(tsum, (iy, ix), t[keep] * wt[keep])
     mass_b = gaussian_filter(mass, 0.8)
     tm = gaussian_filter(tsum, 0.8) / np.maximum(mass_b, 1e-12)
     bright = np.clip((np.log10(np.maximum(mass_b, 1e-12)) - (level - DECADES)) / DECADES, 0, 1)
     img = colour(tm) * bright[..., None] ** 1.3
-    img = img + draw_sky(cam, w, h) * (1.0 - bright[..., None])
     yy, xx = np.mgrid[0:h, 0:w]
-    img[(xx - hx) ** 2 + (yy - hy) ** 2 < rad**2] = 0.0  # the shadow itself
-    return (np.clip(img, 0, 1) ** (1 / 2.2) * 255).astype(np.uint8), mass_b.max()
+    shadow = (xx - hx) ** 2 + (yy - hy) ** 2 < rad**2
+    sky = draw_sky(cam, w, h)
+    sky[shadow] = 0.0  # no starlight from inside the shadow
+    img = img + sky * (1.0 - bright[..., None])
+    if not lens:  # lens mode: gas in front of the hole has images inside the shadow
+        img[shadow] = 0.0
+    # lens mode: the far gas's secondary images pile into a razor-thin ring (a few pixels with
+    # huge counts), so the brightness scale follows a high percentile, not the single peak
+    lit = mass_b[mass_b > 0]
+    peak = float(np.percentile(lit, 99.5)) if lens and lit.size else float(mass_b.max())
+    return (np.clip(img, 0, 1) ** (1 / 2.2) * 255).astype(np.uint8), peak
 
 
 def _blend(a, b, t):
@@ -142,6 +204,7 @@ def main():
     frames, sheet, low_frames = [], [], []
     start = int(round(float(o.get("from", 0)) * shot.fps))
     adapt = o.get("adapt", "0") == "1"
+    lens = o.get("lens", "0") == "1"
     idx = range(start, len(plan.video_t), every)
     t0 = time.perf_counter()
     for n, i in enumerate(idx):
@@ -172,14 +235,14 @@ def main():
         if ((gx >= 0) & (gx < w) & (gy >= 0) & (gy < h)).sum() < 0.1 * len(x) and n % 6 == 0:
             low_frames.append(f"{plan.video_t[i]:.1f}")
         if adapt:  # the scale follows the gas slowly (~1 s), for long shots whose gas spreads
-            _, peak = frame(cam, x, temp, w, h, 0.0)
+            _, peak = frame(cam, x, temp, w, h, 0.0, lens)
             want = np.log10(max(peak, 1.0)) + 0.3
             k_ema = 1.0 - np.exp(-every / shot.fps)  # 1 s time constant
             level = want if level is None else level + k_ema * (want - level)
         elif level is None:  # one brightness scale for the whole video (no pumping)
-            _, peak = frame(cam, x, temp, w, h, 0.0)
+            _, peak = frame(cam, x, temp, w, h, 0.0, lens)
             level = np.log10(peak) + 0.3
-        img, _ = frame(cam, x, temp, w, h, level)
+        img, _ = frame(cam, x, temp, w, h, level, lens)
         frames.append(img)
         if n % max(1, len(idx) // 12) == 0 and len(sheet) < 12:
             sheet.append(img)

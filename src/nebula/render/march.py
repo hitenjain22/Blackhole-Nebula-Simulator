@@ -27,11 +27,24 @@ touching the march loop (8 "Done when").
 
 import math
 from dataclasses import dataclass
+from functools import cache
 
 import numpy as np
 
 from nebula.physics.colour import blackbody_xyz_lut, bolometric_intensity_si
-from nebula.physics.emission_lines import line_emission_code, lines_to_xyz
+from nebula.physics.emission_lines import (
+    EXT_LINE_WAVE_NM,
+    drama_tint,
+    dust_av_thin_capped,
+    dust_transmission,
+    hot_fade,
+    hydrogen_density_cm3,
+    line_emission_code,
+    lines_to_xyz,
+    locked_emission_code,
+    scattered_light_y,
+    smooth_weight,
+)
 from nebula.physics.geodesics import schw_static_proper_length
 from nebula.physics.kerr import metric_parts, redshift_factor_kerr, static_frame_direction_kerr
 from nebula.physics.opacity import thermal_absorption_code, thin_emission_fraction
@@ -44,6 +57,11 @@ from nebula.physics.redshift import (
     gas_frame_path_factor,
     redshift_factor,
     static_frame_direction,
+)
+from nebula.physics.steady_disc import (
+    circular_gamma_beta_kerr,
+    plane_crossing,
+    slab_optical_depth,
 )
 from nebula.render.bricks import (
     EXIT_EPS,
@@ -137,6 +155,119 @@ class LineLook:
     n_cap: float = 1e3
     t_fade: float = 4e4
     fade_power: float = 8.0
+    # regional variety (labelled look cheat, a preview of N4's per-particle tags): a fixed smooth
+    # 3D pattern (tag_noise) scales x_o3 and x_ns by exp(variety n), patches ~variety_scale
+    # code lengths across; read as hot stars ionizing some regions more (gas changes colour
+    # as it flows through). variety 0 = uniform tags.
+    variety: float = 0.0
+    variety_scale: float = 300.0
+    variety_octaves: int = 1  # layers of finer swirls inside the patches (tag_noise)
+    # n_sat [cm^-3]: line brightness saturation (physics.emission_lines.line_emission_code);
+    # 0 = none (physical n^2 to any density)
+    n_sat: float = 0.0
+    # dust: visual extinction A_V [mag] reddening each emitter's own light (CCM89), recipe 1
+    # only (N1b's extended palette, which also used it, was retired 2026-11-24)
+    dust: float = 0.0
+    # round 7 (docs/nebula-plan/08-colour-fixes.md; DECISIONS 2026-11-24), recipe 1 = the
+    # locked line recipe (physics.emission_lines.locked_emissivities_si): every line a ratio of
+    # H alpha / H beta; the tables' x_o3/x_ns are then unused.
+    # [O III]/H beta = o3_base + (o3_teal - o3_base) w, w = smooth_weight(O++ pattern,
+    # teal_share, 3 x variety) (variety 0: o3_base everywhere); [N II]/H alpha from n2_lo to
+    # n2_hi by a logistic of variety x the N+ pattern (variety 0: the middle).
+    # dust (A_V, scaled by its pattern) is capped at av_max and by n_H / n_ref (thin gas);
+    # albedo: the share of the light dust takes that comes back, as neutral (D65) light;
+    # scatter: dust-scattered starlight ~ n, = scatter x the lines at n_ref, coloured as the
+    # 25,000 K reflection glow; n_ref [cm^-3] (0 = n_sat). drama: luminance-preserving tint of
+    # the blackbody toward the lines' colour, weight drama x (1 - hot fade) (Fix 4's floor).
+    recipe: int = 0
+    o3_base: float = 0.5
+    o3_teal: float = 2.0
+    teal_share: float = 0.2
+    n2_lo: float = 0.1
+    n2_hi: float = 0.5
+    s2_per_n2: float = 0.5
+    he1_ratio: float = 0.1
+    scatter: float = 0.0
+    n_ref: float = 0.0
+    albedo: float = 0.0
+    av_max: float = 1.0
+    drama: float = 0.0
+
+    @property
+    def n_reference(self) -> float:
+        """Density [cm^-3] where scattered light is ``scatter`` x the lines and dust is full."""
+        n = self.n_ref if self.n_ref > 0.0 else self.n_sat
+        if n <= 0.0:
+            raise ValueError("recipe 1 needs n_ref or n_sat > 0 (scattered light, dust cap)")
+        return n
+
+
+REFLECTION_STAR_K = 2.5e4  # colour of the scattered light (starlight of a hot young cluster)
+# D65 white, Y = 1: the colour dust's re-emitted (albedo) light comes back as (round 7)
+D65_XYZ = np.array([0.3127 / 0.3290, 1.0, (1.0 - 0.3127 - 0.3290) / 0.3290])
+# noise_waves_ext's six patterns (drawn for N1b's retired extended palette; the same seed and
+# shape keep them unchanged): index 4 is the round 7 dust pattern
+N_EXT_PATTERNS = 6
+DUST_PATTERN = 4
+
+
+# tag_noise: two fixed sets of NOISE_WAVES plane waves (wave vectors of unit length times a
+# random factor in [0.5, 1.5], random phases; seed 2026-11-23), the same in the shader
+# (gas_march.wgsl LineParams.wave_o / wave_ns)
+NOISE_WAVES = 6
+
+
+@cache
+def noise_waves(seed: int = 20261123) -> np.ndarray:
+    """(2, NOISE_WAVES, 4): per pattern (O++, N+/S+) and wave: unit direction x factor, phase."""
+    rng = np.random.default_rng(seed)
+    d = rng.normal(size=(2, NOISE_WAVES, 3))
+    d /= np.linalg.norm(d, axis=-1, keepdims=True)
+    d *= rng.uniform(0.5, 1.5, (2, NOISE_WAVES, 1))
+    return np.concatenate([d, rng.uniform(0.0, 2.0 * np.pi, (2, NOISE_WAVES, 1))], axis=-1)
+
+
+OCTAVE_FREQ = 2.37  # each finer layer of the variety pattern: 2.37x smaller patches
+OCTAVE_AMP = 0.55  # ... and 0.55x as strong
+OCTAVE_PHASE = 1.7  # ... with its phases shifted (so layers do not line up)
+
+
+@cache
+def noise_waves_ext(seed: int = 20261124) -> np.ndarray:
+    """(N_EXT_PATTERNS, NOISE_WAVES, 4): more fixed patterns, drawn as noise_waves with another
+    seed (noise_waves' two patterns stay as they were); DUST_PATTERN is the dust's."""
+    rng = np.random.default_rng(seed)
+    d = rng.normal(size=(N_EXT_PATTERNS, NOISE_WAVES, 3))
+    d /= np.linalg.norm(d, axis=-1, keepdims=True)
+    d *= rng.uniform(0.5, 1.5, (N_EXT_PATTERNS, NOISE_WAVES, 1))
+    phase = rng.uniform(0.0, 2.0 * np.pi, (N_EXT_PATTERNS, NOISE_WAVES, 1))
+    return np.concatenate([d, phase], axis=-1)
+
+
+@cache
+def reflection_chroma() -> np.ndarray:
+    """CIE XYZ of a REFLECTION_STAR_K blackbody, scaled to Y = 1 (the scattered light's colour)."""
+    from nebula.physics.colour import blackbody_xyz_si
+    from nebula.render.colour_data import load_cmf
+
+    lam, cmf = load_cmf()
+    xyz = blackbody_xyz_si(REFLECTION_STAR_K, lam, cmf)
+    return xyz / xyz[1]
+
+
+def tag_noise(p, scale: float, waves, octaves: int = 1) -> np.ndarray:
+    """(2,) smooth fixed noise, rms ~1, at point p for the two tag patterns: layer o (0 ..
+    octaves-1) is sum_k sin(2 pi f^o (w_k . p) / scale + phase_k + 1.7 o) / sqrt(NOISE_WAVES / 2)
+    with f = OCTAVE_FREQ, weighted by OCTAVE_AMP^o; the sum is divided by sqrt(sum of the
+    weights squared). octaves 1 = a single smooth pattern of patches ~scale across."""
+    p = np.asarray(p, float)
+    tot, norm = np.zeros(waves.shape[0]), 0.0
+    for o in range(int(octaves)):
+        f, a = OCTAVE_FREQ**o, OCTAVE_AMP**o
+        arg = 2.0 * np.pi * f * (waves[..., :3] @ p) / scale + waves[..., 3] + OCTAVE_PHASE * o
+        tot += a * np.sin(arg).sum(axis=-1) / np.sqrt(0.5 * NOISE_WAVES)
+        norm += a * a
+    return tot / np.sqrt(norm)
 
 
 @dataclass(frozen=True)
@@ -166,6 +297,9 @@ class RelativisticBlackbody:
     f_cam: float = 0.0
     # Phase 14 N1: emission lines (needs opacity "thermal"); None = Phase 9 colours unchanged
     lines: LineLook | None = None
+    # round 8: the inner disc as a thin emitting slab (render.inner_disc.DiscSurface), crossed
+    # in march_segment; None = no surface disc
+    disc: object | None = None
     relativistic = True
 
     def __post_init__(self):
@@ -205,24 +339,107 @@ class RelativisticBlackbody:
         dtau = alpha * path_static * doppler
         if self.lines is not None and dtau > 0.0:
             src = src * self._continuum_factor(rho, t_em)
-            src = src + self._line_source(rho, t_em, g, path_static * doppler) / dtau
+            lk = self.lines
+            if lk.recipe == 1:
+                lsrc, xyz_lines, fade = self._locked_source(rho, t_em, g, mid)
+                if lk.drama > 0.0:  # tint the blackbody toward the lines' colour (no light)
+                    src[:3] = drama_tint(src[:3], xyz_lines, lk.drama * (1.0 - fade))
+                return src + lk.gain * path_static * doppler * lsrc / dtau, dtau
+            src = src + self._line_source(rho, t_em, g, path_static * doppler, mid) / dtau
         return src, dtau
+
+    def disc_source_and_tau(self, x, e):
+        """(source (4,), optical depth) of the surface disc where the ray step along e crosses
+        its plane at x, or None outside the disc (physics.steady_disc slab notes): blackbody
+        at g T(r) seen from the camera (redshift with the disc gas on prograde circular
+        orbits about the normal, Kerr speeds with spin), tau = tau_perp x path factor /
+        |cos i| (steady_disc.slab_optical_depth)."""
+        d = self.disc
+        x = np.asarray(x, float)
+        r = float(np.sqrt(x @ x))
+        if r <= 2.0:
+            return None
+        t_d, tau_p = d.at(r)
+        if t_d <= 0.0 or tau_p <= 0.0:
+            return None
+        n = np.asarray(d.normal, float)
+        along = np.cross(n, x / r)
+        along = along / np.sqrt(along @ along)
+        gb = float(circular_gamma_beta_kerr(r, self.spin)) * along
+        if self.spin > 0.0:
+            n_light = -static_frame_direction_kerr(x, e, self.spin)
+            g = float(redshift_factor_kerr(x, gb, n_light, self.spin, self.f_cam))
+        else:
+            n_light = -static_frame_direction(x, e)
+            g = float(redshift_factor(r, gb, n_light, self.r_cam))
+        path_factor = float(gas_frame_path_factor(gb, n_light))
+        tau = float(slab_optical_depth(tau_p, float(e @ n), path_factor))
+        t_obs = g * t_d
+        src = np.zeros(4)
+        src[:3] = blackbody_xyz_lut(t_obs, self.log_t, self.log_chroma)
+        src[3] = bolometric_intensity_si(t_obs)
+        return src, tau
 
     def _continuum_factor(self, rho, t_em):
         mix = self.lines.continuum_mix
         return (1.0 - mix) + mix * float(thin_emission_fraction(rho, t_em))
 
-    def _line_source(self, rho, t_em, g, path_gas):
+    def _line_source(self, rho, t_em, g, path_gas, mid=None):
         """Observed line radiance of the step (X, Y, Z, bolometric) [W m^-2 sr^-1]: g^4 j over
         the gas-frame path (physics/emission_lines.py), times the gain. The caller divides by
-        dtau so that transfer_step's S (1 - e^-dtau) gives j path (1 - e^-dtau) / dtau."""
+        dtau so that transfer_step's S (1 - e^-dtau) gives j path (1 - e^-dtau) / dtau. With
+        variety, the tags at ``mid`` are scaled by exp(variety tag_noise) (capped at 1)."""
         lk = self.lines
-        j = line_emission_code(rho, t_em, lk.x_h, lk.x_o3, lk.x_ns, lk.tables, n_cap=lk.n_cap,
-                               t_fade=lk.t_fade, fade_power=lk.fade_power)  # fmt: skip
+        x_o3, x_ns = lk.x_o3, lk.x_ns
+        if lk.variety > 0.0 and mid is not None:
+            n = tag_noise(mid, lk.variety_scale, noise_waves(), lk.variety_octaves)
+            x_o3 = min(x_o3 * float(np.exp(lk.variety * n[0])), 1.0)
+            x_ns = min(x_ns * float(np.exp(lk.variety * n[1])), 1.0)
+        j = line_emission_code(
+            rho, t_em, lk.x_h, x_o3, x_ns, lk.tables, n_sat=lk.n_sat, n_cap=lk.n_cap,
+            t_fade=lk.t_fade, fade_power=lk.fade_power,
+        )  # fmt: skip
         out = np.zeros(4)
         out[:3] = lines_to_xyz(j, g, lk.lam, lk.cmf)
         out[3] = g**4 * float(np.sum(j))
         return lk.gain * path_gas * out
+
+    def _locked_source(self, rho, t_em, g, mid):
+        """Round 7 locked recipe (LineLook notes): (X, Y, Z, bolometric) per code length before
+        gain and path, the lines' observed XYZ before dust (for the drama tint), and the hot
+        fade at t_em."""
+        lk = self.lines
+        r_o3, r_n2 = lk.o3_base, 0.5 * (lk.n2_lo + lk.n2_hi)
+        a_v = lk.dust
+        if lk.variety > 0.0 and mid is not None:
+            n = tag_noise(mid, lk.variety_scale, noise_waves(), lk.variety_octaves)
+            w = float(smooth_weight(n[0], lk.teal_share, 3.0 * lk.variety))
+            r_o3 = lk.o3_base + (lk.o3_teal - lk.o3_base) * w
+            r_n2 = lk.n2_lo + (lk.n2_hi - lk.n2_lo) / (1.0 + math.exp(-lk.variety * n[1]))
+            if a_v > 0.0:
+                nd = tag_noise(mid, lk.variety_scale, noise_waves_ext(), lk.variety_octaves)
+                a_v = a_v * math.exp(lk.variety * nd[DUST_PATTERN])
+        j = locked_emission_code(rho, t_em, r_o3, r_n2, lk.tables, n_sat=lk.n_sat, x_h=lk.x_h,
+                                 s2_per_n2=lk.s2_per_n2, r_he1=lk.he1_ratio, t_fade=lk.t_fade,
+                                 fade_power=lk.fade_power)  # fmt: skip
+        xyz = lines_to_xyz(j, g, lk.lam, lk.cmf, EXT_LINE_WAVE_NM)
+        out = np.zeros(4)
+        out[:3] = xyz
+        out[3] = g**4 * float(np.sum(j))
+        n_h = float(hydrogen_density_cm3(rho))
+        n_line = min(n_h, lk.n_sat) if lk.n_sat > 0.0 else n_h
+        if a_v > 0.0:
+            a_eff = float(dust_av_thin_capped(a_v, n_h, lk.n_reference, lk.av_max))
+            jd = j * dust_transmission(lk.tables["ext_a_over_av"], a_eff)
+            xyz_d = lines_to_xyz(jd, g, lk.lam, lk.cmf, EXT_LINE_WAVE_NM)
+            back = lk.albedo * (xyz[1] - xyz_d[1])  # luminance dust takes, partly returned
+            out[:3] = xyz_d + back * D65_XYZ
+            out[3] = g**4 * float(np.sum(jd)) + back
+        if lk.scatter > 0.0:
+            y_s = float(scattered_light_y(xyz[1], n_line, lk.n_reference, lk.scatter))
+            out[:3] += y_s * reflection_chroma()
+            out[3] += y_s
+        return out, xyz, float(hot_fade(t_em, lk.t_fade, lk.fade_power))
 
 
 # ---------------------------------------------------------------- sampling
@@ -407,6 +624,13 @@ def march_segment(textures, model, a, b, intensity=0.0, transmission=1.0, curved
     if length == 0.0:
         return intensity, transmission, 0
     e = seg / length
+    # round 8 surface disc: where this segment crosses the disc's plane (in its sub-step, after
+    # that sub-step's gas; the shader does the same)
+    s_disc = -1.0
+    if rel and getattr(model, "disc", None) is not None:
+        frac = plane_crossing(a, b, model.disc.normal)
+        if np.isfinite(frac):
+            s_disc = frac * length
     s = 0.0
     n = 0
     while s < length and transmission >= T_STOP:
@@ -435,6 +659,10 @@ def march_segment(textures, model, a, b, intensity=0.0, transmission=1.0, curved
                 dtau = alpha * path
             if dtau > 0.0:
                 intensity, transmission = transfer_step(intensity, transmission, src, dtau)
+        if s <= s_disc < s + ds:
+            hit = model.disc_source_and_tau(a + s_disc * e, e)
+            if hit is not None and hit[1] > 0.0:
+                intensity, transmission = transfer_step(intensity, transmission, *hit)
         s += ds
         n += 1
     if rel:

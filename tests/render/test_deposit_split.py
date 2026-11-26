@@ -36,10 +36,11 @@ def test_without_wide_particles_it_is_deposit_log():
 
 
 def test_wide_particles_ledger_and_closeness():
-    """Half the particles wide (h = 1.5 r on this coarse test grid): grid mass + outside = sum m to 1e-12, and the
-    density matches deposit_log where it matters (> 1e-2 of the max): median within 1%,
-    99th percentile within 5%: the coarse grid has >= 4 cells across every wide kernel's
-    support (WIDE_CELLS 24 fine cells / coarsening 4: 6), so interpolation errors stay small."""
+    """Half the particles wide (h = 1.5 r on this coarse test grid): grid mass + outside =
+    sum m to 1e-12, and the density matches deposit_log where it matters (> 1e-2 of the
+    max): median within 1%, 99th percentile within 5%: the coarse grid has >= 6 cells across
+    every wide kernel's support (WIDE_CELLS 24 fine cells / coarsening 4), so interpolation
+    errors stay small."""
     x1, h1, m1, t1, v1 = _gas(1500, 0.02, seed=1)
     x2, h2, m2, t2, v2 = _gas(1500, 1.5, seed=2)
     x, h = np.concatenate([x1, x2]), np.concatenate([h1, h2])

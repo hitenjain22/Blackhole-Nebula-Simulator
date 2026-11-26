@@ -207,6 +207,76 @@ def disc_particles(
     return DiscParticles(x[keep], h[keep], mass[keep], np.repeat(temp, n_ph)[keep], gb[keep])
 
 
+SURFACE_TABLE = 2048  # radial samples of the surface disc's table (ln r from r_in to its edge)
+FINE_RING_LAM = (0.006, 0.03)  # fine rings' wavelengths in ln r (0.6-3% of r: crisp texture)
+
+
+@dataclass(frozen=True)
+class DiscSurface:
+    """The inner disc as a thin emitting slab (physics.steady_disc notes, round 8): its plane
+    (unit normal, prograde orbits about it), the table of temperature T [K] and vertical
+    optical depth tau_perp on a uniform ln r grid from lnr0 (step dlnr; 0 outside), and the
+    hole's spin (orbital speeds)."""
+
+    normal: np.ndarray
+    lnr0: float
+    dlnr: float
+    t_table: np.ndarray
+    tau_table: np.ndarray
+    spin: float = 0.0
+
+    def at(self, r: float) -> tuple[float, float]:
+        """(T, tau_perp) at radius r: linear interpolation in ln r (cell centres at lnr0 +
+        (k + 1/2) dlnr), 0 outside the table."""
+        n = len(self.t_table)
+        f = (np.log(r) - self.lnr0) / self.dlnr - 0.5
+        if f < -0.5 or f > n - 0.5:
+            return 0.0, 0.0
+        f = min(max(f, 0.0), n - 1.0)
+        k = min(int(f), n - 2)
+        w = f - k
+        return (float(self.t_table[k] * (1 - w) + self.t_table[k + 1] * w),
+                float(self.tau_table[k] * (1 - w) + self.tau_table[k + 1] * w))  # fmt: skip
+
+
+def disc_surface(
+    feed: EdgeFeed,
+    r_in: float,
+    r_ref: float,
+    r_taper,
+    stripes: float,
+    seed: int = 7,
+    spin: float = 0.0,
+    t_scale: float = 1.0,
+    tau: float = 0.5,
+    t_stripes: float = 0.0,
+    fine_rings: float = 0.0,
+    n: int = SURFACE_TABLE,
+) -> DiscSurface | None:
+    """The surface disc matched to ``feed`` (None if the feed is empty): T(r) = the steady-disc
+    temperature through feed.t_em at r_ref, x t_scale, x (1 + t_stripes n'(ln r)); tau_perp(r)
+    shaped like the steady-disc surface density x taper x (1 + stripes n(ln r) + fine_rings
+    n_fine(ln r)), scaled so its largest value is ``tau`` (look knob: the disc's opacity where it
+    is densest). Same stripe patterns as disc_particles (seeds), plus fine rings (seed + 2)."""
+    if feed.sigma <= 0.0 or not np.any(feed.lvec):
+        return None
+    lo, hi = np.log(r_in), np.log(r_taper[1])
+    dlnr = (hi - lo) / n
+    lnr = lo + (np.arange(n) + 0.5) * dlnr
+    r = np.exp(lnr)
+    temp = steady_disc.temperature(r, r_in, r_ref, feed.t_em) * t_scale
+    temp = temp * np.clip(1.0 + t_stripes * stripe_noise(lnr, seed + 1), 0.0, None)
+    shape = steady_disc.surface_density(r, r_in, r_ref, feed.sigma) * taper(r, *r_taper)
+    tex = 1.0 + stripes * stripe_noise(lnr, seed)
+    if fine_rings > 0.0:
+        tex = tex + fine_rings * stripe_noise(lnr, seed + 2, n_waves=24, lam=FINE_RING_LAM)
+    shape = shape * np.clip(tex, 0.0, None)
+    peak = float(shape.max())
+    tau_tab = tau * shape / peak if peak > 0.0 else np.zeros(n)
+    normal = np.asarray(feed.lvec, float) / np.linalg.norm(feed.lvec)
+    return DiscSurface(normal, float(lo), float(dlnr), temp, tau_tab, float(spin))
+
+
 FEED_STEP_DAYS = 0.25  # at most one snapshot per quarter day enters the feed average
 
 

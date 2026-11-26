@@ -23,17 +23,226 @@ exact after every step (what runs, what's uncommitted, what's next).
 
 ## 0. RESUME HERE (live status; update after every step)
 
+### 2026-11-25 15:10 (Hiten's choices on the 11-24 sheets)
+- **Sky LOCKED** ("perfect, don't change anything"): sky3_02232_sheet.png bottom right = [stars]
+  band_style "galaxy", band_palette "cool", band_colour 1.5, n_stars 175000 -> written into
+  configs/shots/full_story_loop.toml.
+- **Late colours:** arc2_less_veil at 88 / 100 s (arc2_strip.png right column) preferred over
+  arc3; wants them later "slightly less hazy and more crisp". arc2's [nebula] + [[nebula_keys]]
+  written into full_story_loop.toml.
+- **Early colours** (first strip, 24 s pink/teal stream): "remove a lot more color ... looks
+  really bad and out of place". Running: arc4 (scripts/look_arc.sh arc4: early saturation 0.6
+  and 0.4, back to arc2 by 88 s) -> outputs/checks/looks/arc4_strip.png.
+- **Camera:** the dot preview (even lensed) is too hard to judge -> real low-res loop clip:
+  frozen copy `<scratchpad>/frozen_loop2`, `shot_clip.py configs/shots/full_story_loop.toml 78
+  108 width=480 every=2 h_scale=1.0 tag=loop2` (log `<scratchpad>/loop2.log`), starts after
+  arc4 (script `<scratchpad>/arc4_loop2.sh`) -> outputs/checks/clip_full_story_loop2.mp4.
+- Still uncommitted (everything since 639e91c): run the full suite after the clip, then commit.
+- **15:25 STOPPED at Hiten's request (fans):** loop2 clip killed after 1 frames (resume: rerun the same
+  shot_clip command from `<scratchpad>/frozen_loop2`; frames are kept). caffeinate stopped.
+  Waiting on Hiten: arc4_strip.png 24 s choice (middle = early 0.6, right = early 0.4).
+
+### Afternoon 2026-11-24 (Go Attack; Hiten on a train until 13:50)
+**Done, uncommitted:** step 1 (extended palette retired; full suite 12:46: 435 passed, 0
+failed); step 2 camera ([camera_speed], camera_path.smooth_direction_curve / retime,
+director.path_parameter; loop shot keys 103/108 s, camera_roll free_to 103, fade_out 4; tests
+10 pass); step 3 colour arc ([[nebula_keys]], director.nebula_at / check_nebula /
+NEBULA_KEYABLE, `blue` display grade tone.blue_grade + gas_frames.blue_grade_target 1e5 K,
+ShotRenderer.model_at / _display(i), shot_render.line_look_knobs; tests 5 pass); step 4
+background ([stars] band_style "galaxy" + band_colour; starfield.galaxy_band /
+_galaxy_parts / _galaxy_band_stars; tests 4 pass, after fixing a double-counted brightness,
+AI_LOG 12:50). look_variants.py: --strip, [stars] and [[nebula_keys]] variants, cached skies.
+**13:15 update:** lensed path preview built (Hiten: "the same video but with just lensing"):
+physics.geodesics.SchwImageTable / schw_image_table / schw_point_images (images of points at
+finite r for a static camera, Schwarzschild; fold at b^2 = r^3/(r-2); tests/physics/
+test_point_images.py: primary rays pass the points median 1.9e-4 r, ring angle vs exact ray
+2e-4 deg); scripts/path_preview.py lens=1 (25k dots, 300 rays, tables per 2% of camera
+distance; ~2 s/frame). Running: `path_preview.py configs/shots/full_story_loop.toml from=70
+every=2 scale=0.75 lens=1 tag=lens` -> outputs/checks/path_full_story_lens.mp4.
+Colour arc: arc1_strip.png done (24 s good: pink+teal haze; 88/100 s: the thin haze's scattered
+light + bloom veil the whole frame grey-blue) -> queued arc2 (scatter 0.2 -> 0.03, bloom 0.04 ->
+0.02 after 60 s) as arc2_strip.png, after the sky stills (`<scratchpad>/arc2.sh`).
+**Running 12:57:** path preview of the loop (outputs/checks/path_full_story_loop_speed.mp4);
+from frozen copy `<scratchpad>/frozen_arc`: scripts/look_arc.sh -> outputs/checks/looks/
+arc1_strip.png (5 moments: now vs arc), then scripts/look_sky.sh -> sky1_{00240,02232}_sheet.png
+(1920 px: milestone sky vs galaxy band + 175k stars). **Next:** second full suite (covers
+steps 2-4), commit all; show Hiten; then step 5 (flat-surface disc), loop clip low-res.
+
+### Morning summary 2026-11-24 (overnight, Go Attack)
+**Update ~mid-morning 2026-11-24 (Hiten in class: NO heavy runs/coding until he says go):**
+Hiten approved: retire the extended palette + commit; the colour arc (early D-haze + a bit more
+colour -> bluer -> final seconds blue-white, tint 0); camera re-timed by arc length, loop closes
+at the start angle by ~103 s then pull back + fade; keep the real lopsided (Doppler-beamed)
+disc; video length free (DECISIONS 2026-11-24 morning). **Agreed order:** (1) retire extended
+palette, full suite, commit; (2) camera arc-length re-timing + speed test + path preview, then
+clip; (3) colour keyframes ([[nebula_keys]], new luminance-preserving "blue" tint knob), sheet
+of 5 story moments; (4) crisper disc stills (thin-sheet H/R override ~0.03, denser, sharp inner
+edge, finer rings, mild sharpening; beaming kept real); (5) N4 per-particle colour tags.
+**Plan review (Hiten asked "make sure they are the best ways"), refined:** (2) camera: replace
+the per-component PCHIP direction curve with a C2 curve (smooth curvature) THEN arc-length
+re-time; speed profile = match the incoming ~3 deg/s at 78 s, ease up over ~4 s to cruise
+(~13 deg/s for ~330 deg in 25 s; optionally a longer ~35 s loop), ease out into the pull-back;
+tests: no speed dip inside the loop, no speed jump at the window edges; preview first.
+(3) the "blue" dial is a display-step grade (compose_colour, constant luminance, toward the
+hot blue-white chroma), not a shader change; shader knobs (t_fade, drama, scatter) also keyed
+per frame via LineLook replace. (4) CHANGED: the log grid near the hole has cells ~3.3% of r
+(nth 96 -> dtheta 0.033; dlnr ~0.036; r_min 2), so a thin particle disc (H/R 0.03) would be one
+cell thick and smeared; finer grid = ~400 MB GPU (too much). Proposed instead: an analytic
+thin disc surface in the shader (ray-plane crossing per march step; steady_disc T(r), Doppler
+g^4 beaming kept real, partial opacity, ring texture; sharp secondary/photon-ring images), CPU
+reference + GPU tests, ~2 days; particle disc kept as fallback. Awaiting Hiten's OK on this.
+(5) N4 feasible: snapshots carry Phantom iorig as `ids` (scripts/ph_to_snapshots.py); one spare
+texture channel fits the main colour tag.
+**Background (Hiten 2026-11-24 midday):** wants the milestone's star amount "a tad more", pinpoint
++ lensed arcs unchanged; Milky Way back but recognisable, very low-saturation colours, "a better
+more realistic background". Measured: [stars] settings identical in the milestone (commit
+f282bd2 manifest) and now (150,000, size 0.016 deg, gamma 0.4, brightness 10); the "too many
+stars" look is the 640-px previews (stars cover 15.3% of the sky strip vs 1.8% at 1920 px,
+frame 2112). Plan: n_stars ~175,000; judge sky at 1920 px. Milky Way options sent: A = ESO/S.
+Brunier panorama eso0932a (6000x3000; licence NOT yet confirmed - check ESO usage terms first),
+stars removed, desaturated, mapped to the cube, pinpoint star density following it; B = better
+procedural band (bulge, Great Rift dust lanes, star clouds, faint colours). **Hiten chose B**
+("doesn't need to be one to one to the Milky Way... look like a galaxy band rather than a
+yellowish haze"): procedural band with bulge, ragged dust lanes, clumpy star clouds, pinpoint
+stars concentrated in the band and thinned in the lanes, very low-saturation warm-bulge /
+cool-outer / faint pink specks; stills at 1920 px (current vs new).
+Diagnosis notes: camera stops = PCHIP per direction component has zero slope at each
+component's turning key (89, 93, 96.5, 100.5 s); disc fog = disc thickness copies the torus
+edge's H/R and [disc] density 0.0067; line params are uploaded per frame (upload_scene), so
+time-varying colour knobs cost nothing.
+
+**For Hiten to look at:**
+1. `outputs/checks/clip_full_story_loop1.mp4`: the over-the-pole diagonal loop (78-108 s,
+   blue-white look, spin 0.9, 640 px, every 2nd frame). Done 04:11. Ends in the story's planned
+   6-s fade to black.
+2. `outputs/checks/looks/r7_00575_sheet.png` (24 s stream) and `r7_02112_sheet.png` (88 s
+   torus): A = round 5 soft_mix, B = locked line recipe + AgX, C = B + scattered light + soft
+   dust + bloom, D = C + hot gas fading to blue-white with a 10% colour tint. My read: B-D
+   fix the neon and black gaps; D at 88 s is the brief (blue-white torus, pink/teal hints,
+   soft haze); exposure now -3 to +1 stops (was -10). To judge: haze in C/D may be too much
+   veil at 88 s; teal/pink regions are big fixed blocks (N4 makes them flow); stars confetti.
+**Decision needed:** retire the old "extended palette" (N1b: [O I], [Ne III], He II tags,
+reflection)? Round 7 replaces it (research: those lines are invisible/unphysical). Its GPU ring
+test still misses by a hair (Z 1.05e-3 vs 1e-3) at extreme dust (~20 mag), so **nothing from
+round 7 is committed yet** (rule: never commit failing tests). Recommended: retire it (remove
+code + its tests), then run the full suite and commit everything.
+**Found overnight:** the GPU's built-in sin() is only accurate to 6e-5 (Metal fast math); it
+caused the colour-variety GPU/CPU differences. Replaced by an accurate `sin_turns` in the
+shader (AI_LOG 04:20). All round 7 tests pass (per-sample probe, locked ring 4.5e-4, drama
+ring 8.7e-4, display 11 tests, locked physics 8 tests). **Full suite 05:33: 435 passed, 2 failed
+= only the two extended-palette cases** (test_gpu_line_probe[extended], test_gpu_lines[extended]).
+**Settings of the round 7 versions:** `scripts/look_round7.sh <frozen copy dir>`:
+base [nebula] gain 3, continuum_mix 0.5, variety 1.5, variety_scale 150, octaves 3, n_sat 3e13;
+B adds recipe 1, agx 1, o3_base 0.5, o3_teal 2.0, teal_share 0.2, t_fade 2e5, fade_power 4;
+C adds scatter 0.2, dust 0.6, albedo 0.5, av_max 1.0, bloom 0.04; D = C with t_fade 3e4,
+fade_power 3, drama 0.1.
+
 **Phase:** Phase 14, the nebula (spec `phases/phase-14-nebula.md`, source `docs/nebula-plan/`,
 both approved by Hiten 2026-11-23). N0 done and committed (124c64d). **N1 (emission-line colours)
 in progress**, see below. Mode: "Go Attack!" (Hiten said so 2026-11-23 evening; he still checks in).
 
-**Running right now (Mac), 2026-11-23 21:32:** the full suite (`uv run pytest -s -q`, log
-`<scratchpad>/suite_1123c.log`, ~30-35 min) before committing N1 part 2 + the optimization work.
-If the session died: rerun the full suite; if it passes, commit everything listed below.
-**Done tonight:** orbit clip finished: `outputs/checks/clip_full_story_orbit1.mp4` (30 s, 78-108
-s, spin 0.9, preview gas; Hiten liked the orbit, then asked for an over-the-pole loop, see below).
-GPU line tests pass (tests/render/test_gpu_lines.py: 6 pass; test 4 design story in AI_LOG
-2026-11-23 night).
+**Status 2026-11-23 ~23:00 (committed through 639e91c).** Hiten's look direction tonight (see
+DECISIONS 2026-11-23 ~22:50): base = round 1 "lines"; then at 88 s he preferred "teal" (bottom
+right) and wants **colour in the torus/disc (less blue-white heat), more colours, soft and mixed,
+wispy** ("tone back on the realism just a tad"). Round 3 (n3_00575_sheet.png: t_fade 2-4e5) failed:
+dense hot pass glowed ~10^4x brighter (lines ~ n^2), exposure -10 to -13 stops, stream black.
+Fix: `n_sat` line brightness saturation. **Running: round 4** (frozen copy
+`<scratchpad>/frozen_n3`, a plain copy of src/scripts/configs/data at ~22:51) ->
+`outputs/checks/looks/n4_*_sheet.png`: cap1e15 / cap3e14 / max_colour (all gain 3, mix 0.5,
+x_o3 0.05, saturation 1.2, t_fade 2e5 / power 4, variety 1.0 scale 150 octaves 3; max_colour:
+mix 0.7, t_fade 4e5, variety 1.5). Measured densities: frame 575 cool stream n_H ~8e14, hot pass
+1.5e16 (99th pct 3.7e17); frame 2112 torus (hot) 2e15, cool haze 2e11 cm^-3.
+**Uncommitted since 639e91c (all CPU-tested; GPU tests pass for variety, octaves, saturation;
+the `extended` GPU case is written, not yet run):** camera loop (director dir keys,
+[camera_roll], tests, configs/shots/full_story_loop.toml); variety (tag_noise, noise_waves,
+variety_octaves), n_sat; **extended palette N1b** (data/emission_lines.npz new keys
+log_coll2/log_rec2 and 15 extinction values, scripts/export_emission_tables.py;
+physics/emission_lines.extended_emissivities_si / extended_emission_code (n_sat);
+march.LineLook x_o1/x_ne3/x_he1/x_he2 (0-20, >1 = labelled boost), dust (A_V), reflection;
+noise_waves_ext, reflection_chroma (25,000 K), reflection_a_over_av (3-band), x_h fades in
+reflection regions; shader LineParams look3/look4/abund2/wave3/wave4/refl/refl_av/ext_av/
+wave_ext and the line table texture now 12 lines; NEBULA_SETTINGS); scripts/palette_swatches.py
+-> outputs/checks/palette_swatches.png (pink, red, teal, orange-gold He I x15, blue-violet He II,
+lavender reflection, salmon/amber reflection through dust). **Before committing:** run
+tests/render/test_gpu_lines.py (incl. `extended`), the full suite, then commit.
+**Next:** show round 4; round 5 with the extended palette; Hiten picks; put the [nebula] look
+into full_story_loop.toml; start the loop clip when he sleeps (~01:30) from a frozen copy.
+
+**Update 23:40.** Round 4 done (n4_00575 / n4_02112 sheets: 88 s torus vividly multicoloured;
+24 s stream mostly dark, hot gas still sets the exposure). **Round 5 running** from frozen copy
+`<scratchpad>/frozen_n5` (plain copy at 23:35, log `<scratchpad>/n5.log`) ->
+`outputs/checks/looks/n5_{00575,02112}_sheet.png`: base = round 4 (gain 3, mix 0.5, x_o3 0.05,
+saturation 1.2, t_fade 2e5 / power 4, variety_scale 150, octaves 3) plus
+more_colours (variety 1.2, n_sat 1e14, x_o1 0.3, x_ne3 3, x_he1 6, x_he2 2, reflection 0.3,
+dust 0.5) / gold_dust (variety 1.2, n_sat 1e14, x_o1 0.5, x_ne3 2, x_he1 10, x_he2 1,
+reflection 0.6, dust 1.0) / soft_mix (variety 1.5, n_sat 3e13, x_o1 0.3, x_ne3 4, x_he1 8,
+x_he2 3, reflection 0.4, dust 0.6).
+**Hiten on round 5 + round 4 (2026-11-24 ~00:00):** colours themselves "stunning, kind of what I
+imagined" BUT too neon, too black between glows, "glowing wrong", cartoonish. 24 s: best is
+soft_mix (bottom right, more mixed) but its darkness looks off. 88 s (n4): top right best but
+too much colour: **the story should go from colour toward bluish-white as gas heats and whips
+round** (some colour kept for drama, less than at the start). He may ask the Claude app to
+research it (I gave him a brief: narrowband colour mapping, tone mapping ACES/AgX, bloom,
+volumetric colour mixing with the flow, colour->blue-white with temperature).
+n5_02112 (88 s) was bad: neon yellow-green blob, torus dark.
+**Round 6 running** (same frozen_n5 copy, `<scratchpad>/n6.sh`, log n6.log) ->
+`n6_*_sheet.png`; base: gain 3, x_o3 0.05, fade_power 6, variety_scale 300, octaves 2,
+n_sat 3e13, x_o1 0.3, x_ne3 3, x_he1 6, x_he2 2, reflection 0.3; soft (saturation 0.8, mix 0.7,
+dust 0.2, variety 1.0, t_fade 8e4) / softer (0.65, 0.85, 0.1, 0.8, 6e4) / middle (0.9, 0.6,
+0.3, 1.2, 1e5). Real fix for "mixing with the flow" = N4 (per-particle tags).
+**00:25 2026-11-24: round 6 STOPPED** (n6_00575_sheet.png done, 2112 not) because Hiten sent
+the research `docs/nebula-plan/08-colour-fixes.md` (PR #2, merged, pulled) and asked for a
+**round 7 step breakdown (variants A = n5 soft_mix, B = locked line ratios + AgX + soft gamut
+compression, C = B + density-proportional scattered light + dust albedo/cap + bloom 0.04,
+D = C + fade 1/(1+(T/3e4)^3) + 8-12% drama floor) - wait for approval before coding.**
+Checked against code: the display step (render/tone.py tone_map + to_gamut, called from
+gas_frames.compose_colour) is CPU numpy only, no WGSL tone step exists -> AgX proposed CPU-only
+(no GPU twin needed; ask). hot_fade already has the 1/(1+(T/T_f)^p) form (Fix 4 = new
+parameters + a floor). Proposal sent to Hiten 00:30; loop clip timing asked (round 7 not ready
+by 01:30).
+**00:45 Hiten APPROVED round 7 (via the Claude app):** AgX + bloom CPU-only in tone.py (log in
+DECISIONS under rule 7); drama floor = luminance-preserving tint; loop clip overnight in the
+blue-white look. Adds: a mild "punchy" knob after AgX (contrast/saturation, default off); sheets
+must cover frame 575 (n5_00575 stream) and 2112 (n4_02112 torus). No rush. Hiten asleep, Go
+Attack mode. **Loop clip RUNNING** from frozen copy `<scratchpad>/frozen_loop` (plain copy
+00:45; resumable: rerun the same command keeps frames): `cd <scratchpad>/frozen_loop;
+PYTHONPATH=$PWD/src <repo>/.venv/bin/python scripts/shot_clip.py
+configs/shots/full_story_loop.toml 78 108 width=640 every=2 h_scale=1.0 tag=loop1`, log
+`<scratchpad>/loop1.log`, frames outputs/checks/clips/full_story_loop1/, ~3-4 h. caffeinate 10 h.
+Tonight's order: CPU work while the clip has the GPU (step 1 AgX + gamut + punchy, bloom,
+physics functions for steps 2-4 + tests, DECISIONS); after the clip: step 0 probe, shader
+twins + GPU tests, B/C/D sheets.
+**Round 7 progress (00:45, uncommitted):**
+- Step 1 DONE (CPU, tests pass): render/tone.py `soft_gamut_compress` (limits 2.068481 /
+  1.127982 / 1.050394), `agx_linear` / `agx` / `display_agx` (exact sRGB<->Rec.2020 from
+  primaries via `rgb_to_xyz_matrix`), Punchy, `bloom`; gas_frames.compose_colour(agx, punchy,
+  bloom); [nebula] agx / punchy / bloom (director.DISPLAY_SETTINGS; shot_render._display()).
+  reference/scripts/26_display_agx.py, expected-values §13, tests/render/test_display_agx.py.
+- Step 2-4 physics DONE (tests pass): physics/emission_lines.py `doublet_ratios`,
+  `locked_emissivities_si`, `locked_emission_code`, `smooth_weight`, `scattered_light_y`,
+  `dust_av_thin_capped`, `drama_tint`, `hydrogen_density_cm3`; reference/scripts/
+  27_locked_lines.py, expected-values §14, tests/physics/test_locked_lines.py.
+- CPU twin DONE: march.LineLook recipe/o3_base/o3_teal/teal_share/n2_lo/n2_hi/s2_per_n2/
+  he1_ratio/scatter/n_ref/albedo/av_max/drama, `_locked_source`, drama tint in
+  source_and_dtau, D65_XYZ; [nebula] keys + validation.
+- Shader WRITTEN, NOT YET RUN ON GPU (clip has the GPU): gas_march.wgsl LineParams lock..d65,
+  `noise_pair`, `noise_ext`, `LockedOut`, `locked_source`, drama tint in the march step;
+  gpu_march.line_params_bytes rows. Non-LINES shaders verified byte-identical.
+- GPU tests WRITTEN, to run after the clip: tests/render/test_gpu_line_probe.py (step 0
+  per-sample probe: extended / locked / locked_plain, atol 1e-5 rel), test_gpu_lines.py
+  cases `locked` + `test_drama_tint_gpu_matches_cpu`.
+- scripts/look_variants.py `--no-now`. Round 7 sheet command (from a fresh frozen copy):
+  `look_variants.py 575,2112 640 r7 --no-now "A_soft_mix:..." "B_locked_agx:..." "C_glow:..."
+  "D_hot_fade:..."` (settings in DECISIONS round 7 / my message).
+**OPEN test failure (do not commit the extended palette until solved):** `test_gpu_lines.py`
+case `extended` fails on Z by a hair: max rel err 1.007e-3 vs atol 1e-3 at pixel (7,13)
+(brightness 2.7e-3 of max); X 0.9e-3, Y 0.9e-3; bright pixels all < 4e-4. Same pixel with lines
+off (gain 0): GPU-CPU = -5.2e-4 in all four channels (grey: the float32 march floor on the ring's
+faint tails, not a colour formula). Diagnostic `<scratchpad>/diag_ext.py` (variants: no_dust 6.0e-4,
+no_refl 7.9e-4, no_var 6.3e-4, no_he2_ne3 1.01e-3). Ruled out: float32 sin of large noise angles
+(shader now wraps angles with `wave_sin`, same values, no change), the 1e-30 colour cutoff,
+table filtering (shader interpolates by hand). Next idea: a per-sample GPU-vs-CPU test of
+`line_source` alone (no march) to prove the formulas match; then find the grey march bias.
 
 **Uncommitted work (N1 part 2), CPU-tested, needs the GPU tests before committing:**
 - `src/nebula/render/march.py`: `LineLook` (knobs: gain, continuum_mix, x_h, x_o3, x_ns, n_cap,

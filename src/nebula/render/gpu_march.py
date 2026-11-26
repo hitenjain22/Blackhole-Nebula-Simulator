@@ -50,17 +50,20 @@ COLOUR_MODES = (OUT_COLOUR, OUT_COLOUR_PICTURE)
 GREY_MODES = (OUT_DIAGNOSTIC, OUT_PICTURE)  # the sky-direction modes work with both shaders
 
 
-def shader_source(colour: bool, kerr: bool = False, lines: bool = False) -> str:
+def shader_source(colour: bool, kerr: bool = False, lines: bool = False,
+                  disc: bool = False) -> str:  # fmt: skip
     """The gas shader with one branch of each "// #if COLOUR" and "// #if KERR" block kept
     (grey or colour; non-spinning or spinning hole). Blocks may nest.
 
     Only the march step and (KERR) the ray geometry differ; everything else is shared text.
     The colour shader also uses bindings 11-15 (velocities, colour table), the grey one does
     not; the Kerr shader uses binding 17 (spin and camera frame, kerr_rays.kerr_camera_bytes);
-    the LINES shader (Phase 14 N1, colour only) bindings 18-20 (line_textures, line_params).
+    the LINES shader (Phase 14 N1, colour only) bindings 18-20 (line_textures, line_params);
+    the DISC shader (round 8 surface disc, colour only) bindings 21-22 (disc_table_texture,
+    disc_params_bytes).
     Each variant is compiled separately (a shader holding unused branches ran ~250x slower on
     the Iris Plus: AI_LOG 2026-11-17)."""
-    flags = {"COLOUR": colour, "KERR": kerr, "LINES": lines}
+    flags = {"COLOUR": colour, "KERR": kerr, "LINES": lines, "DISC": disc}
     out, stack = [], []  # stack of (flag value, in the else branch)
     for line in load_shader(*SHADER).splitlines():
         tag = line.strip()
@@ -290,6 +293,7 @@ class GpuScene:
     lut: wgpu.GPUTexture | None = None
     colour: bool = False
     lines: list | None = None  # Phase 14 N1: [CMF texture, line table texture, params buffer]
+    disc: list | None = None  # round 8 surface disc: [table texture, params buffer]
 
 
 def upload_scene(textures, model: GreyBlackbody | RelativisticBlackbody,
@@ -327,7 +331,29 @@ def upload_scene(textures, model: GreyBlackbody | RelativisticBlackbody,
     lines = None
     if colour and model.lines is not None:
         lines = [*line_textures(model.lines), uniform_buffer(line_params_bytes(model.lines))]
-    return GpuScene(gpu, uniform_buffer(params), _lut_buffer(model), colour, lines)
+    disc = None
+    if colour and getattr(model, "disc", None) is not None:
+        disc = [disc_table_texture(model.disc), uniform_buffer(disc_params_bytes(model.disc))]
+    return GpuScene(gpu, uniform_buffer(params), _lut_buffer(model), colour, lines, disc)
+
+
+def disc_table_texture(disc) -> wgpu.GPUTexture:
+    """Binding 21: the surface disc's table (inner_disc.DiscSurface), n x 1 rgba32float
+    (T [K], tau_perp, 0, 0) at ln r = lnr0 + (k + 1/2) dlnr."""
+    tab = np.zeros((1, len(disc.t_table), 4), np.float32)
+    tab[0, :, 0], tab[0, :, 1] = disc.t_table, disc.tau_table
+    return _texture_2d(tab, wgpu.TextureFormat.rgba32float)
+
+
+def disc_params_bytes(disc) -> bytes:
+    """Binding 22 (DiscParams in gas_march.wgsl): normal (xyz, 1), (lnr0, dlnr, n, spin),
+    (steady_disc.SLAB_MAX_PATH, -, -, -)."""
+    from nebula.physics.steady_disc import SLAB_MAX_PATH
+
+    n = np.asarray(disc.normal, float) / np.linalg.norm(disc.normal)
+    rows = [[*n, 1.0], [disc.lnr0, disc.dlnr, float(len(disc.t_table)), disc.spin],
+            [SLAB_MAX_PATH, 0.0, 0.0, 0.0]]  # fmt: skip
+    return np.asarray(rows, np.float32).tobytes()
 
 
 def _texture_2d(data: np.ndarray, fmt) -> wgpu.GPUTexture:
@@ -349,7 +375,7 @@ def line_textures(lines) -> tuple:
     if len(lines.lam) != 471 or lines.lam[0] != 360.0 or not np.all(np.diff(lines.lam) == 1.0):
         raise ValueError("the line shader assumes the 1 nm CIE table on 360-830 nm")
     cmf[0, :, :3] = lines.cmf
-    tab = np.asarray(lines.tables["log_coll"], np.float32)  # (6, n_t, n_n)
+    tab = np.asarray(lines.tables["log_coll"], np.float32)  # the six forbidden lines
     flat = tab.reshape(-1, tab.shape[2])[..., None]
     return (_texture_2d(cmf, wgpu.TextureFormat.rgba32float),
             _texture_2d(flat, wgpu.TextureFormat.r32float))  # fmt: skip
@@ -375,6 +401,46 @@ def line_params_bytes(lines, gas_units=None) -> bytes:
         w[0:4],
         w[4:8],
         w[8:12],
+        [lines.variety, lines.variety_scale, lines.n_sat, float(lines.variety_octaves)],
+    ]
+    from nebula.render.march import noise_waves
+
+    waves = noise_waves()
+    rows += [list(v) for v in waves[0]] + [list(v) for v in waves[1]]
+    from nebula.render.march import noise_waves_ext, reflection_chroma
+
+    av = list(lines.tables["ext_a_over_av"]) + [0.0]  # fifteen lines + pad
+    ew = el.EXT_LINE_WAVE_NM
+    rows += [
+        [lines.dust, 0.0, 0.0, 0.0],
+        [ew[13], ew[14], 0.0, 0.0],
+        [*reflection_chroma(), 0.0],
+        av[0:4],
+        av[4:8],
+        av[8:12],
+        av[12:16],
+    ]
+    rows += [list(v) for v in noise_waves_ext().reshape(-1, 4)]
+    # round 7 locked recipe (march.LineLook recipe 1; LineParams.lock ... d65)
+    from scipy.special import ndtri
+
+    from nebula.render.march import D65_XYZ
+
+    locked = lines.recipe == 1
+    q_o3, q_n2, f_s2 = el.doublet_ratios(lines.tables)
+    n_ref = lines.n_reference if locked and (lines.scatter > 0 or lines.dust > 0) else 1.0
+    rows += [
+        [
+            1.0 if locked else 0.0,
+            lines.o3_base,
+            lines.o3_teal,
+            float(ndtri(1.0 - lines.teal_share)),
+        ],
+        [3.0 * lines.variety, lines.n2_lo, lines.n2_hi, lines.s2_per_n2],
+        [lines.he1_ratio, lines.scatter, n_ref, lines.albedo],
+        [lines.av_max, lines.drama, q_o3, q_n2],
+        [f_s2, 0.0, 0.0, 0.0],
+        [*D65_XYZ, 0.0],
     ]
     return np.asarray(rows, np.float32).tobytes()
 
@@ -430,7 +496,11 @@ def render_gas(
     extra.append({"binding": 6, "resource": {"buffer": scene.params}})
     extra.extend(sky.entries(7))
     k = 2 if out_mode in COLOUR_MODES else 1
-    code = shader_source(scene.colour, kerr=spin > 0.0, lines=scene.lines is not None)
+    code = shader_source(scene.colour, kerr=spin > 0.0, lines=scene.lines is not None,
+                         disc=scene.disc is not None)  # fmt: skip
+    if scene.disc is not None:
+        extra += [{"binding": 21, "resource": scene.disc[0].create_view()},
+                  {"binding": 22, "resource": {"buffer": scene.disc[1]}}]  # fmt: skip
     if scene.lines is not None:
         extra += [{"binding": 18, "resource": scene.lines[0].create_view()},
                   {"binding": 19, "resource": scene.lines[1].create_view()},

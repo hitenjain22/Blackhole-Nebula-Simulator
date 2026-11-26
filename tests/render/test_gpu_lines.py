@@ -67,7 +67,9 @@ def _shell(rho, t_k, r0=12.0, width=4.0, height=2.0):
     return texture_from_fields(g, rho_f, np.full(g.shape, t_k), vel)
 
 
-@pytest.mark.parametrize("case", ["act2_dense_mix", "thin_nebula"])
+@pytest.mark.parametrize(
+    "case", ["act2_dense_mix", "thin_nebula", "variety", "saturated", "locked"]
+)
 def test_4_gpu_matches_cpu_with_lines(colour_data, case):
     """N1 test 4 on synthetic rings: the whole picture with lines, X, Y, Z, bolometric GPU vs
     CPU within 1e-3 relative (Phase 9 test 13's limit) at pixels away from the shadow edge and
@@ -79,9 +81,27 @@ def test_4_gpu_matches_cpu_with_lines(colour_data, case):
     if case == "act2_dense_mix":
         tex = _shell(2.4e-7, 2.5e4)
         look = _look(colour_data, gain=2.0, continuum_mix=0.5, x_o3=0.05)
-    else:
+    elif case == "thin_nebula":
         tex = _shell(1e-12, 1.2e4)
         look = _look(colour_data, continuum_mix=1.0, x_o3=0.03)
+    elif case == "variety":  # regional variety on: patches ~8 units across (march.tag_noise)
+        tex = _shell(1e-12, 2e4)
+        look = _look(
+            colour_data,
+            continuum_mix=1.0,
+            x_o3=0.03,
+            variety=1.5,
+            variety_scale=8.0,
+            variety_octaves=3,
+        )
+    elif case == "saturated":  # line brightness saturation: n_H ~ 8e13 cm^-3 capped at 1e13
+        tex = _shell(2.4e-7, 2.5e4)
+        look = _look(colour_data, gain=2.0, continuum_mix=0.5, x_o3=0.05, n_sat=1e13)
+    else:  # round 7 locked recipe, every ingredient on (n_ref within the ring)
+        tex = _shell(1e-12, 1.5e4)
+        look = _look(colour_data, continuum_mix=1.0, recipe=1, n_sat=1e9, t_fade=3e4,
+                     fade_power=3.0, variety=1.2, variety_scale=8.0, variety_octaves=3,
+                     dust=0.8, albedo=0.5, scatter=0.2)  # fmt: skip
     cam = Camera(position=(45.0, 0.0, 15.0), vfov_deg=50.0, width=40, height=28)
     pixels = [(i, j) for j in range(1, 28, 3) for i in range(1, 40, 3)]
     rows = np.array([p[1] for p in pixels])
@@ -176,3 +196,48 @@ def test_nebula_settings_are_checked():
             dataclasses.replace(base, nebula=bad).validate()
     with pytest.raises(ShotError):
         dataclasses.replace(base, nebula={}, opacity="constant").validate()
+
+
+def test_variety_noise():
+    """tag_noise: fixed (same twice), smooth, roughly in [-2, 2]; variety 0 leaves the tags."""
+    from nebula.render.march import noise_waves, tag_noise
+
+    rng = np.random.default_rng(1)
+    pts = rng.uniform(-500, 500, (2000, 3))
+    n = np.array([tag_noise(p, 300.0, noise_waves()) for p in pts])
+    check("tag noise is the same twice", n, np.array([tag_noise(p, 300.0, noise_waves())
+          for p in pts]))  # fmt: skip
+    check("tag noise spread (rms ~1)", 1.0, float(np.sqrt(np.mean(n**2))), rtol=0.25)
+    d = np.abs(tag_noise([0.0, 0.0, 0.0], 300.0, noise_waves())
+               - tag_noise([1.0, 0.0, 0.0], 300.0, noise_waves()))  # fmt: skip
+    check("smooth: 1 unit apart changes it by < 0.1 (scale 300)", True, bool(np.all(d < 0.1)))
+
+
+def test_drama_tint_gpu_matches_cpu(colour_data):
+    """Round 7 drama floor on a hot dense ring (6e4 K: lines faded to 11%): the blackbody tinted
+    toward the lines' colour at its own luminance. GPU vs CPU within Phase 9's 1e-3 at bright
+    pixels away from the shadow edge, and the tint visibly moves the colour (so it is tested)."""
+    tex = _shell(2.4e-7, 6e4)
+    cam = Camera(position=(45.0, 0.0, 15.0), vfov_deg=50.0, width=40, height=28)
+    pixels = [(i, j) for j in range(1, 28, 3) for i in range(1, 40, 3)]
+    rows = np.array([p[1] for p in pixels])
+    cols = np.array([p[0] for p in pixels])
+    pics = {}
+    for drama in (0.0, 0.3):
+        look = _look(colour_data, gain=2.0, continuum_mix=0.5, recipe=1, n_sat=3e13,
+                     t_fade=3e4, fade_power=3.0, drama=drama)  # fmt: skip
+        model = _model(colour_data, cam, look)
+        gpu, _ = render_gas(cam, upload_scene([tex], model), n_sub=1, out_mode=OUT_COLOUR)
+        cpu = render_reference_colour(cam, [tex], model, pixels=pixels)
+        pics[drama] = (gpu[rows, cols, :4].astype(float), cpu[rows, cols, :4])
+    g, c = pics[0.3]
+    total = c[:, 3]
+    sel = _away_from_shadow_edge(cam, cols, rows) & (total >= 1e-3 * total.max())
+    for k, ch in enumerate(("X", "Y", "Z", "bolometric")):
+        rel = np.abs(g[sel, k] - c[sel, k]) / c[sel, k]
+        check(f"drama tint: {ch} GPU vs CPU ({sel.sum()} px)", np.zeros(sel.sum()), rel,
+              atol=1e-3)  # fmt: skip
+    xy0 = pics[0.0][1][sel, :2] / pics[0.0][1][sel, :3].sum(1, keepdims=True)
+    xy1 = c[sel, :2] / c[sel, :3].sum(1, keepdims=True)
+    check("the tint moves the colour (median chromaticity shift > 0.005)", True,
+          bool(np.median(np.abs(xy1 - xy0).max(1)) > 0.005))  # fmt: skip

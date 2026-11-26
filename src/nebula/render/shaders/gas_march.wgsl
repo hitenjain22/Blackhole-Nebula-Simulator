@@ -437,6 +437,17 @@ fn march_chord(a: vec3<f32>, b: vec3<f32>, st_in: MarchState) -> MarchState {
     }
     let e = seg / len;
     let frac = gas.grid2.y;
+    // #if DISC
+    // round 8 surface disc: where this chord crosses the disc's plane (steady_disc.plane_crossing)
+    var s_disc = -1.0;
+    let da = dot(a, dp.normal.xyz);
+    let db = dot(b, dp.normal.xyz);
+    if (da == 0.0) {
+        s_disc = 0.0;
+    } else if (da * db < 0.0) {
+        s_disc = da / (da - db) * len;
+    }
+    // #endif
     var s = 0.0;
     loop {
         if (s >= len || st.transmission < gas.grid2.z) {
@@ -511,9 +522,20 @@ fn march_chord(a: vec3<f32>, b: vec3<f32>, st_in: MarchState) -> MarchState {
                 let s_cont = (1.0 - lp.look.y) + lp.look.y * sqrt(q / (1.0 + q));
                 let lfac = one_minus_exp_over_x(dtau);
                 let w = st.transmission * s_cont * bol_dtau * lfac;
-                st.intensity += w * vec4<f32>(lut_chroma(g * t_em), 1.0)
-                    + (st.transmission * lp.look.x * path * doppler * lfac)
-                    * line_source(f.x, t_em, g);
+                var chroma = lut_chroma(g * t_em);
+                var lsrc: vec4<f32>;
+                if (lp.lock.x > 0.0) {  // round 7 locked recipe, drama tint (drama_tint)
+                    let lo = locked_source(f.x, t_em, g, mid);
+                    lsrc = lo.src;
+                    if (lp.lock4.y > 0.0 && lo.xyz.y > 0.0) {
+                        let wt = lp.lock4.y * (1.0 - lo.fade);
+                        chroma = (1.0 - wt) * chroma + wt * (chroma.y / lo.xyz.y) * lo.xyz;
+                    }
+                } else {
+                    lsrc = line_source(f.x, t_em, g, mid);
+                }
+                st.intensity += w * vec4<f32>(chroma, 1.0)
+                    + (st.transmission * lp.look.x * path * doppler * lfac) * lsrc;
                 // #else
                 let w = st.transmission * bol_dtau * one_minus_exp_over_x(dtau);
                 st.intensity += w * vec4<f32>(lut_chroma(g * t_em), 1.0);
@@ -533,6 +555,11 @@ fn march_chord(a: vec3<f32>, b: vec3<f32>, st_in: MarchState) -> MarchState {
             }
             // #endif
         }
+        // #if DISC
+        if (s <= s_disc && s_disc < s + ds) {  // march.march_segment: after this sub-step's gas
+            st = disc_cross(a + s_disc * e, e, st);
+        }
+        // #endif
         // Always move on: s + ds rounds to s in float32 when ds (a brick-edge step of
         // EXIT_EPS cells) is below half an ulp of s (s in the thousands on wide shots); the ray
         // then marched in place forever and hung the GPU (NVIDIA Xid 109; AI_LOG 2026-11-19).
@@ -730,8 +757,38 @@ fn escape_angle(u_in: f32, w_in: f32, phi_in: f32) -> f32 {
     return phi;
 }
 
+// sin(2 pi x) for x in turns, accurate to ~1e-7: the angle is folded into a quarter turn
+// (sin's symmetries) and the Taylor series to y^11 is summed (next term < 6e-8 at pi/2). The
+// GPU's own sin() (Metal's fast sin) is off by up to 6e-5, which the regional tags'
+// exponentials and the dust amplified into 1e-3 colour differences (measured 2026-11-24,
+// tests/render/test_gpu_line_probe.py; AI_LOG).
+fn sin_turns(x: f32) -> f32 {
+    var s = x - round(x);  // [-0.5, 0.5] turn
+    if (s > 0.25) {
+        s = 0.5 - s;
+    } else if (s < -0.25) {
+        s = -0.5 - s;
+    }
+    let y = 6.28318531 * s;
+    let y2 = y * y;
+    return y * (1.0 + y2 * (-1.0 / 6.0 + y2 * (1.0 / 120.0 + y2 * (-1.0 / 5040.0
+        + y2 * (1.0 / 362880.0 + y2 * (-1.0 / 39916800.0))))));
+}
+
+// sin and cos of an angle in radians through sin_turns: the ray geometry placed points with
+// Metal's fast sin / cos (off by up to 6e-5), moving them by ~r x 6e-5; a surface (the round 8
+// disc) crossed at the wrong radius by that much differed from the CPU by 0.3% where its
+// opacity falls steeply (AI_LOG 2026-11-26)
+fn sin_acc(x: f32) -> f32 {
+    return sin_turns(x * 0.159154943);
+}
+
+fn cos_acc(x: f32) -> f32 {
+    return sin_turns(x * 0.159154943 + 0.25);
+}
+
 fn ray_point(r: f32, ph: f32, e1: vec3<f32>, e2: vec3<f32>) -> vec3<f32> {
-    return r * (cos(ph) * e1 + sin(ph) * e2);
+    return r * (cos_acc(ph) * e1 + sin_acc(ph) * e2);
 }
 
 // One bent ray from the camera in direction d (bent_rays.march_bent_ray). The geometry keeps
@@ -801,7 +858,7 @@ fn march_ray(d: vec3<f32>) -> RayOut {
             }
             res.status = RAY_ESCAPED;
             let phi_inf = escape_angle(u, w, phi);
-            res.sky_dir = cos(phi_inf) * e1 + sin(phi_inf) * e2;
+            res.sky_dir = cos_acc(phi_inf) * e1 + sin_acc(phi_inf) * e2;
             break;
         }
         phi += h;
@@ -863,6 +920,21 @@ struct LineParams {
     wave0: vec4<f32>,  // line wavelengths [nm] in emission_lines.LINE_NAMES order
     wave1: vec4<f32>,
     wave2: vec4<f32>,
+    vary: vec4<f32>,   // variety, variety_scale [code lengths], n_sat [cm^-3] (0: none), octaves
+    wave_o: array<vec4<f32>, 6>,   // march.noise_waves()[0]: direction x factor, phase
+    wave_ns: array<vec4<f32>, 6>,  // march.noise_waves()[1]
+    look4: vec4<f32>,  // dust A_V (recipe 1), -, -, -
+    wave4: vec4<f32>,  // He I 587.56, He II 468.57 nm, -, -
+    refl: vec4<f32>,   // march.reflection_chroma() (X, Y, Z with Y = 1), -
+    ext_av: array<vec4<f32>, 4>,  // A/A_V of the fifteen lines (EXT_LINE_NAMES order), pad
+    wave_ext: array<vec4<f32>, 36>,  // march.noise_waves_ext(): 6 patterns x 6 waves
+    // round 7 locked recipe (march.RelativisticBlackbody._locked_source)
+    lock: vec4<f32>,   // 1 = recipe 1, o3_base, o3_teal, n0 (smooth_weight quantile)
+    lock2: vec4<f32>,  // teal steepness (3 variety), n2_lo, n2_hi, s2_per_n2
+    lock3: vec4<f32>,  // he1_ratio, scatter, n_reference [cm^-3], albedo
+    lock4: vec4<f32>,  // av_max, drama, [O III] 4959/5007, [N II] 6548/6584
+    lock5: vec4<f32>,  // [S II] 6716 share, -, -, -
+    d65: vec4<f32>,    // march.D65_XYZ (Y = 1), -
 };
 @group(0) @binding(18) var line_cmf: texture_2d<f32>;    // 471 x 1: (xbar, ybar, zbar, 0), 360-830 nm
 @group(0) @binding(19) var line_table: texture_2d<f32>;  // n_n x (6 n_T): log10 eps, line-major
@@ -902,11 +974,26 @@ fn coll_eps(k: i32, lt_in: f32, ln_in: f32) -> f32 {  // emission_lines.table_lo
     return exp(v / INV_LN10);
 }
 
+// One plane wave of march.tag_noise, sin(2 pi fs (w . p) + w_phase + ph), in turns
+fn wave_sin(w: vec4<f32>, pos: vec3<f32>, fs: f32, ph: f32) -> f32 {
+    return sin_turns(fs * dot(w.xyz, pos) + (w.w + ph) * 0.159154943);
+}
+
 // Observed (X, Y, Z, bolometric) line radiance per code length of gas-frame path, before the
 // gain: g^4 sum_l j_l CMF(lambda_l / g) x hot fade (emission_lines.line_emission_code,
 // lines_to_xyz). Densities in cm^-3 as the _cgs functions.
-fn line_source(rho: f32, t: f32, g: f32) -> vec4<f32> {
-    let nh = rho * lp.conv.x;
+fn line_source(rho: f32, t: f32, g: f32, pos: vec3<f32>) -> vec4<f32> {
+    var x_o3 = lp.look.w;
+    var x_ns = lp.look2.x;
+    if (lp.vary.x > 0.0) {  // march.tag_noise: regional variety of the tags
+        let n = noise_pair(pos);
+        x_o3 = min(x_o3 * exp(lp.vary.x * n.x), 1.0);
+        x_ns = min(x_ns * exp(lp.vary.x * n.y), 1.0);
+    }
+    var nh = rho * lp.conv.x;
+    if (lp.vary.z > 0.0) {  // line brightness saturation (emission_lines.line_emission_code)
+        nh = min(nh, lp.vary.z);
+    }
     let n_p = lp.look.z * nh;
     let n_e = n_p * (1.0 + lp.abund.w);
     let lt4 = log(t * 1.0e-4);
@@ -916,9 +1003,9 @@ fn line_source(rho: f32, t: f32, g: f32) -> vec4<f32> {
     let lt = log(t) * INV_LN10;
     let ln = log(min(n_e, lp.look2.y)) * INV_LN10;
     let c = n_e * INV_4PI;
-    let o3 = c * (lp.look.w * lp.abund.x * nh);
-    let n2 = c * (lp.look2.x * lp.abund.y * nh);
-    let s2 = c * (lp.look2.x * lp.abund.z * nh);
+    let o3 = c * (x_o3 * lp.abund.x * nh);
+    let n2 = c * (x_ns * lp.abund.y * nh);
+    let s2 = c * (x_ns * lp.abund.z * nh);
     let j0 = vec4<f32>(ha, hb, hg, coll_eps(0, lt, ln) * o3);
     let j1 = vec4<f32>(coll_eps(1, lt, ln) * o3, coll_eps(2, lt, ln) * n2,
                        coll_eps(3, lt, ln) * n2, coll_eps(4, lt, ln) * s2);
@@ -933,6 +1020,191 @@ fn line_source(rho: f32, t: f32, g: f32) -> vec4<f32> {
     let g2 = g * g;
     let scale = lp.conv.y * g2 * g2 / (1.0 + pow(t / lp.look2.z, lp.look2.w));
     return vec4<f32>(xyz, bol) * scale;
+}
+
+// march.tag_noise on noise_waves() (patterns O++, N+), normalised as there
+fn noise_pair(pos: vec3<f32>) -> vec2<f32> {
+    var n = vec2<f32>(0.0);
+    var f = 1.0;
+    var amp = 1.0;
+    var norm = 0.0;
+    for (var o = 0; o < i32(lp.vary.w); o++) {
+        let ph = 1.7 * f32(o);
+        var s = vec2<f32>(0.0);
+        for (var k = 0; k < 6; k++) {
+            s += vec2<f32>(wave_sin(lp.wave_o[k], pos, f / lp.vary.y, ph),
+                           wave_sin(lp.wave_ns[k], pos, f / lp.vary.y, ph));
+        }
+        n += amp * s;
+        norm += amp * amp;
+        f *= 2.37;
+        amp *= 0.55;
+    }
+    return n * (0.577350269 / sqrt(norm));
+}
+
+// march.tag_noise on noise_waves_ext()[q]
+fn noise_ext(q: i32, pos: vec3<f32>) -> f32 {
+    var n = 0.0;
+    var f = 1.0;
+    var amp = 1.0;
+    var norm = 0.0;
+    for (var o = 0; o < i32(lp.vary.w); o++) {
+        let ph = 1.7 * f32(o);
+        var s = 0.0;
+        for (var k = 0; k < 6; k++) {
+            s += wave_sin(lp.wave_ext[q * 6 + k], pos, f / lp.vary.y, ph);
+        }
+        n += amp * s;
+        norm += amp * amp;
+        f *= 2.37;
+        amp *= 0.55;
+    }
+    return n * (0.577350269 / sqrt(norm));
+}
+
+struct LockedOut {
+    src: vec4<f32>,  // (X, Y, Z, bolometric) per code length, before gain and path
+    xyz: vec3<f32>,  // the lines' observed XYZ before dust (the drama tint's colour)
+    fade: f32,       // hot fade at T
+};
+
+// Round 7 locked recipe: physics.emission_lines.locked_emissivities_si (via
+// march.RelativisticBlackbody._locked_source), with dust_av_thin_capped, the albedo return
+// (D65) and scattered_light_y (coloured as march.reflection_chroma)
+fn locked_source(rho: f32, t: f32, g: f32, pos: vec3<f32>) -> LockedOut {
+    var r_o3 = lp.lock.y;
+    var r_n2 = 0.5 * (lp.lock2.y + lp.lock2.z);
+    var a_v = lp.look4.x;
+    if (lp.vary.x > 0.0) {
+        let n = noise_pair(pos);
+        let w = 1.0 / (1.0 + exp(-lp.lock2.x * (n.x - lp.lock.w)));  // smooth_weight
+        r_o3 = lp.lock.y + (lp.lock.z - lp.lock.y) * w;
+        r_n2 = lp.lock2.y + (lp.lock2.z - lp.lock2.y) / (1.0 + exp(-lp.vary.x * n.y));
+        if (a_v > 0.0) {
+            a_v = a_v * exp(lp.vary.x * noise_ext(4, pos));
+        }
+    }
+    let nh_full = rho * lp.conv.x;
+    var nh = nh_full;
+    if (lp.vary.z > 0.0) {
+        nh = min(nh, lp.vary.z);
+    }
+    let n_p = lp.look.z * nh;
+    let n_e = n_p * (1.0 + lp.abund.w);
+    let lt4 = log(t * 1.0e-4);
+    let ha = 2.82e-26 * exp((-0.942 - 0.031 * lt4) * lt4) * (n_e * n_p);  // Dong & Draine
+    let hb = ha / 2.86;
+    let o3 = r_o3 * hb;
+    let n2 = r_n2 * ha;
+    let s2 = lp.lock2.w * r_n2 * ha;
+    let j0 = vec4<f32>(ha, hb, 0.468 * hb, o3);
+    let j1 = vec4<f32>(lp.lock4.z * o3, n2, lp.lock4.w * n2, lp.lock5.x * s2);
+    let j8 = (1.0 - lp.lock5.x) * s2;
+    let jhe = lp.lock3.x * hb;
+    let ig = 1.0 / g;
+    let c0 = cmf_at(lp.wave0.x * ig);
+    let c1 = cmf_at(lp.wave0.y * ig);
+    let c2 = cmf_at(lp.wave0.z * ig);
+    let c3 = cmf_at(lp.wave0.w * ig);
+    let c4 = cmf_at(lp.wave1.x * ig);
+    let c5 = cmf_at(lp.wave1.y * ig);
+    let c6 = cmf_at(lp.wave1.z * ig);
+    let c7 = cmf_at(lp.wave1.w * ig);
+    let c8 = cmf_at(lp.wave2.x * ig);
+    let che = cmf_at(lp.wave4.x * ig);
+    let g2 = g * g;
+    let fade = 1.0 / (1.0 + pow(t / lp.look2.z, lp.look2.w));
+    let scale = lp.conv.y * g2 * g2 * fade;
+    let xyz = scale * (j0.x * c0 + j0.y * c1 + j0.z * c2 + j0.w * c3 + j1.x * c4 + j1.y * c5
+                       + j1.z * c6 + j1.w * c7 + j8 * c8 + jhe * che);
+    let bol = scale * (j0.x + j0.y + j0.z + j0.w + j1.x + j1.y + j1.z + j1.w + j8 + jhe);
+    var out = vec4<f32>(xyz, bol);
+    if (a_v > 0.0) {  // the emitter's own dust, capped (dust_av_thin_capped)
+        let a = min(a_v, lp.lock4.x) * min(1.0, nh_full / lp.lock3.z);
+        let t0 = j0 * pow(vec4<f32>(10.0), -0.4 * a * lp.ext_av[0]);
+        let t1 = j1 * pow(vec4<f32>(10.0), -0.4 * a * lp.ext_av[1]);
+        let t8 = j8 * pow(10.0, -0.4 * a * lp.ext_av[2].x);
+        let the = jhe * pow(10.0, -0.4 * a * lp.ext_av[3].y);
+        let xyz_d = scale * (t0.x * c0 + t0.y * c1 + t0.z * c2 + t0.w * c3 + t1.x * c4
+                             + t1.y * c5 + t1.z * c6 + t1.w * c7 + t8 * c8 + the * che);
+        let bol_d = scale * (t0.x + t0.y + t0.z + t0.w + t1.x + t1.y + t1.z + t1.w + t8 + the);
+        let back = lp.lock3.w * (xyz.y - xyz_d.y);
+        out = vec4<f32>(xyz_d + back * lp.d65.xyz, bol_d + back);
+    }
+    if (lp.lock3.y > 0.0 && nh > 0.0) {  // scattered light ~ n (scattered_light_y)
+        let y_s = lp.lock3.y * xyz.y * (lp.lock3.z / nh);
+        out += vec4<f32>(y_s * lp.refl.xyz, y_s);
+    }
+    return LockedOut(out, xyz, fade);
+}
+// #endif
+
+
+// #if DISC
+// Round 8: the inner disc as a thin emitting slab. Float32 twin of
+// march.RelativisticBlackbody.disc_source_and_tau (crossed in march.march_segment), with
+// inner_disc.DiscSurface.at, physics.steady_disc.circular_gamma_beta_kerr and
+// slab_optical_depth; tests/render/test_gpu_disc_surface.py.
+struct DiscParams {
+    normal: vec4<f32>,  // unit normal (prograde orbits about it), 1
+    tab: vec4<f32>,     // lnr0, dlnr, n, spin
+    misc: vec4<f32>,    // steady_disc.SLAB_MAX_PATH, -, -, -
+};
+@group(0) @binding(21) var disc_table: texture_2d<f32>;  // n x 1: (T [K], tau_perp, 0, 0)
+@group(0) @binding(22) var<uniform> dp: DiscParams;
+
+fn disc_at(r: f32) -> vec2<f32> {  // inner_disc.DiscSurface.at
+    let n = i32(dp.tab.z);
+    let f0 = (log(r) - dp.tab.x) / dp.tab.y - 0.5;
+    if (f0 < -0.5 || f0 > f32(n) - 0.5) {
+        return vec2<f32>(0.0);
+    }
+    let f = clamp(f0, 0.0, f32(n - 1));
+    let k = min(i32(f), n - 2);
+    let w = f - f32(k);
+    let lo = textureLoad(disc_table, vec2<i32>(k, 0), 0).xy;
+    let hi = textureLoad(disc_table, vec2<i32>(k + 1, 0), 0).xy;
+    return lo * (1.0 - w) + hi * w;
+}
+
+fn disc_cross(x: vec3<f32>, e: vec3<f32>, st_in: MarchState) -> MarchState {
+    var st = st_in;
+    let r = length(x);
+    if (r <= 2.0) {
+        return st;
+    }
+    let td = disc_at(r);
+    if (td.x <= 0.0 || td.y <= 0.0) {
+        return st;
+    }
+    let nrm = dp.normal.xyz;
+    let along = normalize(cross(nrm, x / r));
+    let a = dp.tab.w;  // steady_disc.circular_gamma_beta_kerr
+    let delta = r * r - 2.0 * r + a * a;
+    let v = (r * r - 2.0 * a * sqrt(r) + a * a) / (sqrt(delta) * (r * sqrt(r) + a));
+    let gb = (v / sqrt(1.0 - v * v)) * along;
+    let rh = x / r;  // the redshift as for the gas step (march.RelativisticBlackbody)
+    let er = dot(e, rh);
+    // #if KERR
+    let lapse = kerr_lapse(x);
+    // #else
+    let lapse = sqrt(1.0 - 2.0 / r);
+    // #endif
+    let n_light = -normalize(e + (er / lapse - er) * rh);
+    let doppler = sqrt(1.0 + dot(gb, gb)) - dot(gb, n_light);
+    // #if KERR
+    let g = lapse / sqrt(1.0 - kerr.spin.z) / doppler;
+    // #else
+    let g = lapse / sqrt(1.0 - 2.0 / length(cam.pos.xyz)) / doppler;
+    // #endif
+    let tau = td.y * doppler / max(abs(dot(e, nrm)), 1.0 / dp.misc.x);
+    let t_obs = g * td.x;
+    let q = t_obs / T_REF_F;
+    let bol = gas.model.y * (q * q) * (q * q);
+    st.intensity += (st.transmission * bol * one_minus_exp(tau)) * vec4<f32>(lut_chroma(t_obs), 1.0);
+    st.transmission *= exp(-tau);
+    return st;
 }
 // #endif
 

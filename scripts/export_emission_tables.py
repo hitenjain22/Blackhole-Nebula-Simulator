@@ -16,7 +16,11 @@ Contents (wavelengths in air, nm):
   10,000, 20,000 K and n_e = 100 (a cross-check of the Dong & Draine fit and the case-B ratios
   used in physics/emission_lines.py; not read by the renderer).
 - ext_names, ext_wave_nm, ext_a_over_av: A(lambda) / A(V) of CCM89 with R_V = 3.1 at every
-  line's wavelength.
+  line's wavelength (the nine above, then the extended palette's).
+- Extended palette (N1b): coll2_names, coll2_wave_nm, log_coll2 (4, 65, 33): [O I] 630.03,
+  636.38, [Ne III] 386.88, 396.75; rec2_names, rec2_wave_nm, log_rec2 (2, 65, 33): He I 587.56
+  (per n_e n_He+), He II 468.57 (per n_e n_He++), gaps outside PyNeb's tables filled with the
+  nearest valid temperature.
 Source and licences in data/README.md."""
 
 from pathlib import Path
@@ -30,7 +34,12 @@ OUT = Path(__file__).resolve().parents[1] / "data" / "emission_lines.npz"
 COLL = [("OIII_5007", "O", 3, 5007, 500.68), ("OIII_4959", "O", 3, 4959, 495.89),
         ("NII_6584", "N", 2, 6584, 658.35), ("NII_6548", "N", 2, 6548, 654.80),
         ("SII_6716", "S", 2, 6716, 671.65), ("SII_6731", "S", 2, 6731, 673.08)]  # fmt: skip
-ALL = [("Halpha", 656.28), ("Hbeta", 486.13), ("Hgamma", 434.05)] + [(c[0], c[4]) for c in COLL]
+# extended palette (N1b, DECISIONS 2026-11-23): more forbidden lines and helium recombination
+COLL2 = [("OI_6300", "O", 1, 6300, 630.03), ("OI_6364", "O", 1, 6364, 636.38),
+         ("NeIII_3869", "Ne", 3, 3869, 386.88), ("NeIII_3968", "Ne", 3, 3968, 396.75)]  # fmt: skip
+REC2 = [("HeI_5876", "He", 1, "5876.0", 587.56), ("HeII_4686", "He", 2, "4_3", 468.57)]
+ALL = ([("Halpha", 656.28), ("Hbeta", 486.13), ("Hgamma", 434.05)] + [(c[0], c[4]) for c in COLL]
+       + [(c[0], c[4]) for c in COLL2] + [(c[0], c[4]) for c in REC2])  # fmt: skip
 
 
 def main():
@@ -44,6 +53,27 @@ def main():
         if e.shape != (len(log_t), len(log_n)) or not np.all(np.isfinite(e)) or e.min() <= 0:
             raise RuntimeError(f"{el}{ion} {wave}: unexpected PyNeb output {e.shape}")
         table[k] = np.log10(e)
+    table2 = np.empty((len(COLL2), len(log_t), len(log_n)))
+    for k, (_, el, ion, wave, _) in enumerate(COLL2):
+        e = np.asarray(pn.Atom(el, ion).getEmissivity(tem, den, wave=wave), float)
+        if e.shape != (len(log_t), len(log_n)) or not np.all(np.isfinite(e)) or e.min() <= 0:
+            raise RuntimeError(f"{el}{ion} {wave}: unexpected PyNeb output {e.shape}")
+        table2[k] = np.log10(e)
+    # helium recombination: PyNeb's 4 pi j / (n_e n_ion) on the same grid (its recombination
+    # tables cover ~10^2.6-10^4.6 K; outside, PyNeb extrapolates: the renderer's hot fade makes
+    # lines vanish there anyway)
+    rec2 = np.empty((len(REC2), len(log_t), len(log_n)))
+    for k, (_, el, ion, label, _) in enumerate(REC2):
+        atom = pn.RecAtom(el, ion)
+        e = np.asarray(atom.getEmissivity(tem, den, label=label), float)
+        e = np.where(np.isfinite(e) & (e > 0), e, np.nan)
+        rec2[k] = np.log10(e)
+        # fill gaps (outside PyNeb's table) with the nearest valid value along T
+        for j in range(len(log_n)):
+            col = rec2[k, :, j]
+            ok = np.isfinite(col)
+            if not ok.all():
+                rec2[k, :, j] = np.interp(np.arange(len(col)), np.nonzero(ok)[0], col[ok])
     h1 = pn.RecAtom("H", 1)
     rec = np.array([[float(h1.getEmissivity(t, 100.0, label=lab)) for lab in ("3_2", "4_2", "5_2")]
                     for t in (5e3, 1e4, 2e4)])  # fmt: skip
@@ -52,7 +82,11 @@ def main():
     np.savez(OUT, log_t=log_t, log_n=log_n, coll_names=np.array([c[0] for c in COLL]),
              coll_wave_nm=np.array([c[4] for c in COLL]), log_coll=table, rec_check=rec,
              ext_names=np.array([n for n, _ in ALL]), ext_wave_nm=np.array([w for _, w in ALL]),
-             ext_a_over_av=a_av, pyneb_version=np.array(pn.__version__))  # fmt: skip
+             ext_a_over_av=a_av, pyneb_version=np.array(pn.__version__),
+             coll2_names=np.array([c[0] for c in COLL2]),
+             coll2_wave_nm=np.array([c[4] for c in COLL2]), log_coll2=table2,
+             rec2_names=np.array([c[0] for c in REC2]),
+             rec2_wave_nm=np.array([c[4] for c in REC2]), log_rec2=rec2)  # fmt: skip
     print(f"wrote {OUT} (PyNeb {pn.__version__}); log_coll range "
           f"{table.min():.2f} .. {table.max():.2f}; A/A_V {np.round(a_av, 4)}")
 

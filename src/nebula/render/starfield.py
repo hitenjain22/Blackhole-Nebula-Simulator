@@ -66,6 +66,14 @@ class StarFieldConfig:
     # False: the cube holds the band only (pinpoint stars are drawn separately,
     # render/point_stars.py); the band's level still follows the stars' mean radiance
     cube_stars: bool = True
+    # "classic": the band above (milestone video); "galaxy" (Hiten 2026-11-24: "look like a
+    # galaxy band rather than a yellowish haze"): galaxy_band below, and the band's stars
+    # gather in its bulge and thin out in its dust lanes. Same total band light either way.
+    band_style: str = "classic"
+    band_colour_amount: float = 1.0  # galaxy: scales its (already faint) colours; 0 = grey
+    # galaxy palette: "warm" (tan bulge, reddening lanes) or "cool" (Hiten 2026-11-24 disliked
+    # the yellowish look: a faintly warm bulge, blue-white disc, lanes that barely redden)
+    band_palette: str = "warm"
 
 
 # --------------------------------------------------------------------------- geometry
@@ -152,7 +160,10 @@ def generate_stars(cfg: StarFieldConfig) -> Stars:
     n = cfg.n_stars
     d = rng.normal(size=(n, 3))
     d /= np.linalg.norm(d, axis=1, keepdims=True)
-    if cfg.band:  # pull a fraction of the stars toward the band's plane
+    if cfg.band and cfg.band_style == "galaxy":
+        k = int(cfg.band_star_fraction * n)
+        d[:k] = _galaxy_band_stars(cfg, rng, k)
+    elif cfg.band:  # pull a fraction of the stars toward the band's plane
         k = int(cfg.band_star_fraction * n)
         pole = _band_pole(cfg)
         lat = np.radians(cfg.band_width_deg) * rng.normal(size=k)
@@ -287,14 +298,14 @@ def _deposit(face_img, star_dir, star_scaled_rgb, face, size, sigma, radius, ome
 # --------------------------------------------------------------------------- band
 
 
-def _value_noise(d: np.ndarray, rng_seed: int, octaves: int = 5) -> np.ndarray:
+def _value_noise(d: np.ndarray, rng_seed: int, octaves: int = 5, base: int = 8) -> np.ndarray:
     """Smooth fractal noise in [0, 1] on the sphere: trilinear value noise on a 3D grid,
-    summed over octaves (deterministic for a seed)."""
+    summed over octaves (deterministic for a seed); the coarsest grid has ``base`` cells."""
     rng = np.random.default_rng(rng_seed)
     out = np.zeros(d.shape[:-1])
     amp, total = 1.0, 0.0
     for o in range(octaves):
-        n = 8 * 2**o
+        n = base * 2**o
         grid = rng.uniform(size=(n + 1, n + 1, n + 1))
         coords = ((d.reshape(-1, 3) + 1.0) * 0.5 * n).T
         out += amp * map_coordinates(grid, coords, order=1, mode="nearest").reshape(out.shape)
@@ -306,7 +317,9 @@ def _value_noise(d: np.ndarray, rng_seed: int, octaves: int = 5) -> np.ndarray:
 def band_radiance(d: np.ndarray, cfg: StarFieldConfig, mean_star_radiance: float) -> np.ndarray:
     """Milky Way band: Gaussian in latitude from the band's plane, mottled by fractal noise,
     with a soft brighter 'core' region (artistic). Linear RGB (..., 3), tinted by
-    cfg.band_colour (neutral white by default)."""
+    cfg.band_colour (neutral white by default). band_style "galaxy": galaxy_band."""
+    if cfg.band_style == "galaxy":
+        return galaxy_band(d, cfg, mean_star_radiance)
     pole = _band_pole(cfg)
     lat = np.arcsin(np.clip(d @ pole, -1, 1))
     w = np.radians(cfg.band_width_deg)
@@ -317,6 +330,121 @@ def band_radiance(d: np.ndarray, cfg: StarFieldConfig, mean_star_radiance: float
     core = 1.0 + 1.5 * np.exp(-0.5 * (np.arccos(np.clip(d @ core_dir, -1, 1)) / 0.5) ** 2)
     level = cfg.band_brightness * mean_star_radiance * profile * core * (0.25 + 1.5 * noise**2)
     return level[..., None] * np.asarray(cfg.band_colour, dtype=float)
+
+
+# The galaxy band (band_style "galaxy"; Hiten 2026-11-24). Artistic, labelled: a look of the
+# Milky Way seen from inside its disc, not a map of it. In band coordinates (latitude from the
+# band's plane, longitude from its core direction):
+#   light = disc + bulge, mottled by star clouds (fractal noise) and fine grain;
+#   disc  = exp(-lat^2 / 2 w^2) (0.45 + 0.55 exp(-|lon| / 100 deg)): brighter toward the core;
+#   bulge = GALAXY_BULGE exp(-(lon / 16 deg)^2 / 2 - (lat / 1.4 w)^2 / 2);
+#   dust optical depth tau = GALAXY_DUST [a meandering midplane lane (0.4 w wide, its centre
+#     wandering by 0.35 w) x (0.5 + 0.5 noise) + 0.6 ridge^6 filaments within ~1.2 w],
+#     reddening the light by exp(-tau k) per channel, k = 1 + c (0.75, 1, 1.35) - c (more blue
+#     absorbed; c = band_colour_amount, so 0 gives grey lanes);
+#   colour (luminance 1): warm in the bulge, cool blue-white outside, rare faint pink specks,
+#     all low saturation; band_colour_amount scales them (0 = grey).
+# Its total light equals the classic band's (GALAXY_SAMPLES directions), so exposures carry over.
+GALAXY_BULGE = 2.5
+GALAXY_DUST = 1.6
+GALAXY_WARM = np.array([1.0, 0.90, 0.76])
+GALAXY_COOL = np.array([0.90, 0.96, 1.08])
+GALAXY_PALETTES = {  # (bulge colour, outer colour, per-channel dust depth relative to visual)
+    "warm": (GALAXY_WARM, GALAXY_COOL, np.array([0.75, 1.0, 1.35])),
+    "cool": (
+        np.array([1.0, 0.97, 0.93]),
+        np.array([0.90, 0.95, 1.08]),
+        np.array([0.93, 1.0, 1.08]),
+    ),
+}
+GALAXY_PINK = np.array([1.08, 0.86, 0.96])
+GALAXY_SAMPLES = 40_000
+
+
+def _galaxy_frame(cfg: StarFieldConfig):
+    pole = _band_pole(cfg)
+    core = np.cross(pole, [0.0, 0.0, 1.0])
+    core /= np.linalg.norm(core)
+    return pole, core, np.cross(pole, core)
+
+
+def _galaxy_parts(d: np.ndarray, cfg: StarFieldConfig):
+    """(light (...,), dust optical depth (...,), colour (..., 3) with luminance 1) of the galaxy
+    band at directions d (..., 3), before the overall level."""
+    pole, core, e2 = _galaxy_frame(cfg)
+    lat = np.arcsin(np.clip(d @ pole, -1.0, 1.0))
+    lon = np.arctan2(d @ e2, d @ core)
+    w = np.radians(cfg.band_width_deg)
+    disc = np.exp(-0.5 * (lat / w) ** 2) * (0.45 + 0.55 * np.exp(-np.abs(lon) / np.radians(100.0)))
+    bulge = GALAXY_BULGE * np.exp(-0.5 * (lon / np.radians(16.0)) ** 2
+                                  - 0.5 * (lat / (1.4 * w)) ** 2)  # fmt: skip
+    clouds = 0.3 + 1.4 * _value_noise(d, cfg.seed + 1) ** 2
+    grain = 0.75 + 0.5 * _value_noise(d, cfg.seed + 3, octaves=3, base=48)
+    light = (disc + bulge) * clouds * grain
+    lat_r = lat - 0.35 * w * (2.0 * _value_noise(d, cfg.seed + 5, octaves=3) - 1.0)
+    ridge = 1.0 - np.abs(2.0 * _value_noise(d, cfg.seed + 7, octaves=4, base=16) - 1.0)
+    lane = np.exp(-0.5 * (lat_r / (0.4 * w)) ** 2) * (0.5 + 0.5 * _value_noise(d, cfg.seed + 9))
+    tau = GALAXY_DUST * (lane + 0.6 * ridge**6 * np.exp(-0.5 * (lat / (1.2 * w)) ** 2))
+    warm = np.exp(-0.5 * (lon / np.radians(40.0)) ** 2)[..., None]
+    bulge_col, outer_col, _ = GALAXY_PALETTES[cfg.band_palette]
+    col = warm * bulge_col + (1.0 - warm) * outer_col
+    pink = np.clip((_value_noise(d, cfg.seed + 11, octaves=4, base=24) - 0.72) / 0.1, 0.0, 1.0)
+    pink = (pink * pink * (3.0 - 2.0 * pink))[..., None] * 0.6
+    col = (1.0 - pink) * col + pink * GALAXY_PINK
+    col = col / (col @ LUMA_WEIGHTS)[..., None]
+    col = 1.0 + cfg.band_colour_amount * (col - 1.0)  # grey (1, 1, 1) has luminance 1
+    return light, tau, col
+
+
+def _reddening(cfg: StarFieldConfig) -> np.ndarray:
+    """Per-channel dust optical depth relative to visual (the palette's, at band_colour 1)."""
+    return 1.0 + cfg.band_colour_amount * (GALAXY_PALETTES[cfg.band_palette][2] - 1.0)
+
+
+def _fibonacci_sphere(n: int) -> np.ndarray:
+    i = np.arange(n) + 0.5
+    z = 1.0 - 2.0 * i / n
+    r = np.sqrt(1.0 - z * z)
+    phi = np.pi * (3.0 - np.sqrt(5.0)) * i
+    return np.stack([r * np.cos(phi), r * np.sin(phi), z], axis=-1)
+
+
+def _galaxy_scale(cfg: StarFieldConfig) -> float:
+    """Factor giving the galaxy band the classic band's total luminance (same exposures); it
+    includes cfg.band_brightness (the classic band's level at mean_star_radiance 1)."""
+    d = _fibonacci_sphere(GALAXY_SAMPLES)
+    classic = band_radiance(d, StarFieldConfig(**{**cfg.__dict__, "band_style": "classic"}), 1.0)
+    light, tau, col = _galaxy_parts(d, cfg)
+    trans = np.exp(-tau[..., None] * _reddening(cfg))
+    galaxy = light[..., None] * col * trans
+    return float((classic @ LUMA_WEIGHTS).sum() / (galaxy @ LUMA_WEIGHTS).sum())
+
+
+def galaxy_band(d: np.ndarray, cfg: StarFieldConfig, mean_star_radiance: float) -> np.ndarray:
+    """The galaxy band's linear RGB radiance (..., 3) at directions d (module notes above)."""
+    light, tau, col = _galaxy_parts(d, cfg)
+    trans = np.exp(-tau[..., None] * _reddening(cfg))
+    level = mean_star_radiance * _galaxy_scale(cfg)  # the scale carries band_brightness
+    return (level * light)[..., None] * col * trans
+
+
+def _galaxy_band_stars(cfg: StarFieldConfig, rng, k: int) -> np.ndarray:
+    """k band-star directions: 75% along the disc (Gaussian latitude, as the classic band),
+    25% in the bulge; each kept with probability exp(-tau) of the dust there, drawing until k
+    (so the dust lanes are dark in stars too)."""
+    pole, core, e2 = _galaxy_frame(cfg)
+    w = np.radians(cfg.band_width_deg)
+    out = np.zeros((0, 3))
+    while len(out) < k:
+        m = 2 * (k - len(out)) + 16
+        bulge = rng.uniform(size=m) < 0.25
+        lon = np.where(bulge, np.radians(16.0) * rng.normal(size=m), rng.uniform(-np.pi, np.pi, m))
+        lat = np.where(bulge, 1.4 * w, w) * rng.normal(size=m)
+        d = (np.cos(lat) * np.cos(lon))[:, None] * core + (np.cos(lat) * np.sin(lon))[:, None] * e2
+        d += np.sin(lat)[:, None] * pole
+        _, tau, _ = _galaxy_parts(d, cfg)
+        out = np.concatenate([out, d[rng.uniform(size=m) < np.exp(-tau)]])
+    return out[:k]
 
 
 # --------------------------------------------------------------------------- cube map
