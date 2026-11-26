@@ -55,6 +55,8 @@ SR.generate_stars = cache(SR.generate_stars)
 
 def shot_for(v):
     changes = {k: v[k] for k in ("nebula", "disc", "gas", "nebula_keys") if k in v}
+    if "nebula" in v:  # merged onto the base shot's [nebula] (a version sets what it changes)
+        changes["nebula"] = {**(base.nebula or {}), **v["nebula"]}
     if "stars" in v:  # merged onto the base shot's [stars]
         changes["stars"] = {**(base.stars or {}), **v["stars"]}
     if "spin" in v:

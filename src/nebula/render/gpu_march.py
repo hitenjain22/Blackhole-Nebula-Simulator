@@ -108,13 +108,13 @@ def _upload(tex: Texture | None) -> wgpu.GPUTexture:
 
 
 def _upload4(data: np.ndarray | None) -> wgpu.GPUTexture:
-    """rgba32float 3D texture of a (n0, n1, n2, 3) float array (a = 0); 1 zero texel for None
-    (Phase 9: rho x gamma beta; zero = static gas)."""
+    """rgba32float 3D texture of a (n0, n1, n2, 3 or 4) float array (a = 0 for 3); 1 zero texel
+    for None (Phase 9: rho x gamma beta; zero = static gas; N4: rho x colour tag in a)."""
     if data is None:
         data = np.zeros((1, 1, 1, 3), np.float32)
     n0, n1, n2 = data.shape[:3]
     rgba = np.zeros((n0, n1, n2, 4), np.float32)
-    rgba[..., :3] = data
+    rgba[..., : data.shape[-1]] = data  # 3 components, or 4 with the N4 colour tag
     device = get_device()
     t = device.create_texture(
         size=(n2, n1, n0),
@@ -439,7 +439,7 @@ def line_params_bytes(lines, gas_units=None) -> bytes:
         [3.0 * lines.variety, lines.n2_lo, lines.n2_hi, lines.s2_per_n2],
         [lines.he1_ratio, lines.scatter, n_ref, lines.albedo],
         [lines.av_max, lines.drama, q_o3, q_n2],
-        [f_s2, 0.0, 0.0, 0.0],
+        [f_s2, 1.0 if lines.tags else 0.0, 0.0, 0.0],
         [*D65_XYZ, 0.0],
     ]
     return np.asarray(rows, np.float32).tobytes()

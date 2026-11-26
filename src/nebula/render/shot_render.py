@@ -17,6 +17,7 @@ import numpy as np
 
 from nebula.analysis.cloud_metrics import snapshot_temperature
 from nebula.physics.colour import chroma_lut, srgb_decode, srgb_encode
+from nebula.physics.emission_lines import smooth_weight
 from nebula.physics.redshift import gn_static_frame_velocity
 from nebula.render.colour_data import load_cmf, load_emission_tables
 from nebula.render.director import (
@@ -60,7 +61,7 @@ from nebula.render.inner_disc import (
 )
 from nebula.render.interpolate import load_snap
 from nebula.render.junctions import JunctionEaser, eased_state
-from nebula.render.march import GreyBlackbody, LineLook, RelativisticBlackbody
+from nebula.render.march import GreyBlackbody, LineLook, RelativisticBlackbody, tag_noise_many
 from nebula.render.point_stars import (
     build_star_index,
     gauss_stars,
@@ -168,9 +169,11 @@ def gpu_turn():
 def line_look_knobs(nb: dict) -> dict:
     """march.LineLook keyword settings from merged [nebula] settings (the display-step ones
     left out; integer switches as int)."""
-    knobs = {k: float(v) for k, v in nb.items() if k not in DISPLAY_SETTINGS}
+    knobs = {k: float(v) for k, v in nb.items()
+             if k not in DISPLAY_SETTINGS and k != "tag_scale"}  # fmt: skip
     knobs["variety_octaves"] = int(nb["variety_octaves"])
     knobs["recipe"] = int(nb["recipe"])
+    knobs["tags"] = int(nb["tags"])
     return knobs
 
 
@@ -212,6 +215,9 @@ class ShotRenderer:
         self._snaps = {}
         self._runs = {}
         self._feeds = {}  # inner disc: edge measurement per snapshot index (inner_disc.py)
+        self._x0 = None  # N4: (sorted ids, tags) from the story's first snapshot
+        nb = {**NEBULA_SETTINGS, **(shot.nebula or {})}
+        self._tags_on = bool(self.colour and shot.nebula is not None and int(nb["tags"]))
         self.easer = JunctionEaser(shot.sources, timeline, load_snap)  # joins between runs
         self.base = None
         self.adapt = np.zeros(len(plan.video_t))  # automatic exposure stops (adapt_exposure)
@@ -296,6 +302,24 @@ class ShotRenderer:
                             float(dc["tau"]), float(dc["t_stripes"]),
                             float(dc["fine_rings"]))  # fmt: skip
 
+    def particle_tags(self, ids) -> np.ndarray:
+        """N4 colour tags (teal weight in [0, 1]) of particles by id: march.smooth_weight of the
+        O++ noise pattern (march.tag_noise, patches ~[nebula] tag_scale across, its octaves)
+        at each particle's position in the story's first snapshot, so a parcel keeps its colour
+        as it stretches and mixes (ids not found there: the share's quantile, i.e. w = 1/2)."""
+        nb = {**NEBULA_SETTINGS, **(self.shot.nebula or {})}
+        if self._x0 is None:
+            s0 = load_snap(self.timeline.paths[0])
+            order = np.argsort(s0.ids)
+            n = tag_noise_many(s0.x[order], float(nb["tag_scale"]), int(nb["variety_octaves"]))
+            w = smooth_weight(n, float(nb["teal_share"]), 3.0 * max(float(nb["variety"]), 1.0))
+            self._x0 = (s0.ids[order], np.asarray(w, float))
+        sid, w = self._x0
+        ids = np.asarray(ids, np.int64)
+        k = np.clip(np.searchsorted(sid, ids), 0, len(sid) - 1)
+        found = sid[k] == ids
+        return np.where(found, w[k], 0.5)
+
     def picture(self, i: int) -> np.ndarray:
         """Linear GPU picture of frame i: grey (H, W, 4) = (gas I, T x star RGB); true colour
         (H, W, 8) = (X, Y, Z, bolometric, T x star RGB, 0)."""
@@ -313,8 +337,10 @@ class ShotRenderer:
             r_bad = np.linalg.norm(x[bad], axis=1)
             print(f"  frame {i}: dropped {bad.sum()} particle(s) with no velocity, "
                   f"r = {r_bad.min():.2f}", flush=True)  # fmt: skip
-            x, p, v = x[~bad], p[~bad], v[~bad]
+            x, p, v, ids = x[~bad], p[~bad], v[~bad], np.asarray(ids)[~bad]
             s = {k: val[~bad] for k, val in s.items()}
+        if self._tags_on:  # N4: the colour tag rides with the velocity (4th column)
+            v = np.c_[v, self.particle_tags(ids)]
         eos, mass = self._eos_mass(k)
         temp = snapshot_temperature(eos, s["rho"], s["u"])
         boxes = self.plan.boxes(i, self.shot)
@@ -334,7 +360,10 @@ class ShotRenderer:
         if dp is not None:  # the render-time inner disc (inner_disc.py), drawn like the gas
             x, h = np.concatenate([x, dp.x]), np.concatenate([h, dp.h * float(look["h_scale"])])
             mass, temp = np.concatenate([mass, dp.m]), np.concatenate([temp, dp.temp])
-            v = np.concatenate([v, dp.gamma_beta if self.colour else np.zeros_like(dp.x)])
+            vd = dp.gamma_beta if self.colour else np.zeros_like(dp.x)
+            if v.shape[1] == 4:  # N4: the disc's particles carry the neutral tag 1/2
+                vd = np.c_[vd, np.full(len(vd), 0.5)]
+            v = np.concatenate([v, vd])
         texs = textures_from_particles(x, h, mass, temp, v, self.grid, boxes,
                                        self.shot.brick_lattice(t / CODE_DAY))  # fmt: skip
         cam = self.plan.camera(i, self.width, self.height)

@@ -256,7 +256,7 @@ fn sample_fields(p: vec3<f32>) -> vec2<f32> {
 // same corner indices and weights for the two textures), combined exactly like sample_fields
 // (march.sample + march.sample_rho_gb). Sharing the index maths keeps the colour shader small:
 // separate samplers for the two fields made it hang the Iris Plus (AI_LOG 2026-11-17).
-struct Pair { f: vec2<f32>, v: vec3<f32> };
+struct Pair { f: vec2<f32>, v: vec4<f32> };  // v: rho x (gamma beta, N4 colour tag)
 
 fn trilinear_pair(t: texture_3d<f32>, tv: texture_3d<f32>, fi: f32, fj: f32, fk: f32,
                   wrap_k: bool) -> Pair {
@@ -269,7 +269,7 @@ fn trilinear_pair(t: texture_3d<f32>, tv: texture_3d<f32>, fi: f32, fj: f32, fk:
     let tk = fk - f32(k0);
     var out: Pair;
     out.f = vec2<f32>(0.0);
-    out.v = vec3<f32>(0.0);
+    out.v = vec4<f32>(0.0);
     for (var c = 0; c < 8; c++) {
         let di = c & 1;
         let dj = (c >> 1u) & 1;
@@ -286,7 +286,7 @@ fn trilinear_pair(t: texture_3d<f32>, tv: texture_3d<f32>, fi: f32, fj: f32, fk:
               * select(1.0 - tk, tk, dk == 1);
         let q = vec3<i32>(kk, jj, ii);
         out.f += w * textureLoad(t, q, 0).rg;
-        out.v += w * textureLoad(tv, q, 0).xyz;
+        out.v += w * textureLoad(tv, q, 0);
     }
     return out;
 }
@@ -294,7 +294,7 @@ fn trilinear_pair(t: texture_3d<f32>, tv: texture_3d<f32>, fi: f32, fj: f32, fk:
 fn sample_pair_log(p: vec3<f32>) -> Pair {
     var out: Pair;
     out.f = vec2<f32>(0.0);
-    out.v = vec3<f32>(0.0);
+    out.v = vec4<f32>(0.0);
     let r = length(p);
     if (r < gas.grid.x || r > gas.grid.y) {
         return out;
@@ -317,7 +317,7 @@ fn sample_pair_box(t: texture_3d<f32>, tv: texture_3d<f32>, b: BoxParams, p: vec
 fn sample_pair_bricks(p: vec3<f32>) -> Pair {
     var out: Pair;
     out.f = vec2<f32>(0.0);
-    out.v = vec3<f32>(0.0);
+    out.v = vec4<f32>(0.0);
     if (gas.bricks.z < 0.5) {
         return out;
     }
@@ -341,7 +341,7 @@ fn sample_pair_bricks(p: vec3<f32>) -> Pair {
         let q = base + d;
         let tq = vec3<i32>(q.z, q.y, q.x);
         out.f += w * textureLoad(brick_atlas, tq, 0).rg;
-        out.v += w * textureLoad(brick_vel, tq, 0).xyz;
+        out.v += w * textureLoad(brick_vel, tq, 0);
     }
     return out;
 }
@@ -512,7 +512,7 @@ fn march_chord(a: vec3<f32>, b: vec3<f32>, st_in: MarchState) -> MarchState {
                 // Phase 9 (march.RelativisticBlackbody): blackbody at g T_em, optical depth
                 // kappa rho path (gamma - gamma beta . n). S dtau is written without dividing
                 // by rho (see the grey case): sigma (g T)^4 / pi = g^4 s_scale rho_t4 / rho.
-                var gb = pr.v / f.x;
+                var gb = pr.v.xyz / f.x;
                 let gbl = length(gb);
                 if (gbl > gas.colour2.y) {
                     gb *= gas.colour2.y / gbl;  // march.GB_MAX: float32 residue guard
@@ -555,7 +555,7 @@ fn march_chord(a: vec3<f32>, b: vec3<f32>, st_in: MarchState) -> MarchState {
                 var chroma = lut_chroma(g * t_em);
                 var lsrc: vec4<f32>;
                 if (lp.lock.x > 0.0) {  // round 7 locked recipe, drama tint (drama_tint)
-                    let lo = locked_source(f.x, t_em, g, mid);
+                    let lo = locked_source(f.x, t_em, g, mid, pr.v.w / f.x);
                     lsrc = lo.src;
                     if (lp.lock4.y > 0.0 && lo.xyz.y > 0.0) {
                         let wt = lp.lock4.y * (1.0 - lo.fade);
@@ -933,7 +933,7 @@ struct LineParams {
     lock2: vec4<f32>,  // teal steepness (3 variety), n2_lo, n2_hi, s2_per_n2
     lock3: vec4<f32>,  // he1_ratio, scatter, n_reference [cm^-3], albedo
     lock4: vec4<f32>,  // av_max, drama, [O III] 4959/5007, [N II] 6548/6584
-    lock5: vec4<f32>,  // [S II] 6716 share, -, -, -
+    lock5: vec4<f32>,  // [S II] 6716 share, 1 = N4 tags (LineLook.tags), -, -
     d65: vec4<f32>,    // march.D65_XYZ (Y = 1), -
 };
 @group(0) @binding(18) var line_cmf: texture_2d<f32>;    // 471 x 1: (xbar, ybar, zbar, 0), 360-830 nm
@@ -1072,18 +1072,23 @@ struct LockedOut {
 // Round 7 locked recipe: physics.emission_lines.locked_emissivities_si (via
 // march.RelativisticBlackbody._locked_source), with dust_av_thin_capped, the albedo return
 // (D65) and scattered_light_y (coloured as march.reflection_chroma)
-fn locked_source(rho: f32, t: f32, g: f32, pos: vec3<f32>) -> LockedOut {
+fn locked_source(rho: f32, t: f32, g: f32, pos: vec3<f32>, tag: f32) -> LockedOut {
     var r_o3 = lp.lock.y;
     var r_n2 = 0.5 * (lp.lock2.y + lp.lock2.z);
     var a_v = lp.look4.x;
     if (lp.vary.x > 0.0) {
         let n = noise_pair(pos);
-        let w = 1.0 / (1.0 + exp(-lp.lock2.x * (n.x - lp.lock.w)));  // smooth_weight
+        var w = 1.0 / (1.0 + exp(-lp.lock2.x * (n.x - lp.lock.w)));  // smooth_weight
+        if (lp.lock5.y > 0.0) {  // N4: the colour tag carried with the gas (LineLook.tags)
+            w = clamp(tag, 0.0, 1.0);
+        }
         r_o3 = lp.lock.y + (lp.lock.z - lp.lock.y) * w;
         r_n2 = lp.lock2.y + (lp.lock2.z - lp.lock2.y) / (1.0 + exp(-lp.vary.x * n.y));
         if (a_v > 0.0) {
             a_v = a_v * exp(lp.vary.x * noise_ext(4, pos));
         }
+    } else if (lp.lock5.y > 0.0) {  // N4 without the space patterns
+        r_o3 = lp.lock.y + (lp.lock.z - lp.lock.y) * clamp(tag, 0.0, 1.0);
     }
     let nh_full = rho * lp.conv.x;
     var nh = nh_full;

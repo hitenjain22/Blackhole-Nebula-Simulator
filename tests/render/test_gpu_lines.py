@@ -48,7 +48,7 @@ def _model(cd, cam, lines):
                                  log_chroma=lut[1], opacity="thermal", lines=lines)  # fmt: skip
 
 
-def _shell(rho, t_k, r0=12.0, width=4.0, height=2.0):
+def _shell(rho, t_k, r0=12.0, width=4.0, height=2.0, tagged=False):
     """A ring of gas around r0 with soft (Gaussian) edges, rho exp(-((r - r0)/width)^2 -
     (z/height)^2), at temperature T on circular orbits (Doppler shifts move the lines'
     colours), on a log grid. Soft edges as real gas: a box-edged ring makes rays graze a
@@ -64,11 +64,12 @@ def _shell(rho, t_k, r0=12.0, width=4.0, height=2.0):
     vel = np.zeros((*g.shape, 3))
     vel[..., 0] = -gb * np.sin(ph) * np.ones(g.shape)
     vel[..., 1] = gb * np.cos(ph) * np.ones(g.shape)
-    return texture_from_fields(g, rho_f, np.full(g.shape, t_k), vel)
+    tag = 0.5 + 0.5 * np.sin(3.0 * ph) * np.ones(g.shape) if tagged else None  # N4 tag
+    return texture_from_fields(g, rho_f, np.full(g.shape, t_k), vel, tag)
 
 
 @pytest.mark.parametrize(
-    "case", ["act2_dense_mix", "thin_nebula", "variety", "saturated", "locked"]
+    "case", ["act2_dense_mix", "thin_nebula", "variety", "saturated", "locked", "locked_tags"]
 )
 def test_4_gpu_matches_cpu_with_lines(colour_data, case):
     """N1 test 4 on synthetic rings: the whole picture with lines, X, Y, Z, bolometric GPU vs
@@ -97,6 +98,11 @@ def test_4_gpu_matches_cpu_with_lines(colour_data, case):
     elif case == "saturated":  # line brightness saturation: n_H ~ 8e13 cm^-3 capped at 1e13
         tex = _shell(2.4e-7, 2.5e4)
         look = _look(colour_data, gain=2.0, continuum_mix=0.5, x_o3=0.05, n_sat=1e13)
+    elif case == "locked_tags":  # N4: the teal weight from a tag carried in the texture
+        tex = _shell(1e-12, 1.5e4, tagged=True)
+        look = _look(colour_data, continuum_mix=1.0, recipe=1, n_sat=1e9, t_fade=3e4,
+                     fade_power=3.0, variety=1.2, variety_scale=8.0, variety_octaves=3,
+                     dust=0.8, albedo=0.5, scatter=0.2, tags=1)  # fmt: skip
     else:  # round 7 locked recipe, every ingredient on (n_ref within the ring)
         tex = _shell(1e-12, 1.5e4)
         look = _look(colour_data, continuum_mix=1.0, recipe=1, n_sat=1e9, t_fade=3e4,

@@ -44,7 +44,10 @@ from nebula.sim.kernels_nb import KERNEL_IDS, kernel_f
 R_SUPPORT = 2.0  # kernel support in units of h (physics.kernels.R_KERN)
 MIN_KERNEL_CELLS = 8  # fewer cell centres inside the support -> trilinear weights
 N_CHUNKS = 2  # fixed deposition chunks (determinism; 2 = this Mac's cores)
-N_FIELDS = 6  # accumulated per cell: m, m T, m T^4, m vx, m vy, m vz
+N_FIELDS = 7  # accumulated per cell: m, m T, m T^4, m vx, m vy, m vz, m tag
+# tag (N4, Hiten 2026-11-24 "colours stretching and moving"): a per-particle colour tag in
+# [0, 1] carried with the gas, passed as a 4th column of v (0 without it); deposited
+# mass-weighted like the velocity
 INNER_VIRTUAL = 64  # virtual log cells below r_min (inside the horizon; their weight is just
 # left out of the normalisation, so the mass ledger stays exact)
 
@@ -117,6 +120,7 @@ class GasGrid:
     outside: float  # mass deposited beyond the grid
     n_trilinear: int = 0  # particles that used the trilinear fallback
     extra: dict = field(default_factory=dict)
+    tag: np.ndarray | None = None  # float32, mass-weighted colour tag (None: no tags given)
 
 
 # ---------------------------------------------------------------- geometry (shared)
@@ -190,8 +194,9 @@ def deposit_log_reference(x, h, m, t, v, g: LogSphericalGrid, kernel: str = "wen
     h, m = np.asarray(h, float), np.broadcast_to(np.asarray(m, float), h.shape)
     t, t4 = _particle_temps(t)
     v = np.asarray(v, float)
+    tagged = _has_tag(v)
     for p in range(len(h)):
-        vals = np.array([1.0, t[p], t4[p], *v[p]]) * m[p]
+        vals = np.array([1.0, t[p], t4[p], *v[p, :3], v[p, 3] if tagged else 0.0]) * m[p]
         i_lo, i_hi, j_lo, j_hi, ks = _log_candidates(x[p], h[p], g)
         ii, jj, kk = np.meshgrid(
             np.arange(i_lo, i_hi + 1), np.arange(j_lo, j_hi + 1), ks, indexing="ij"
@@ -211,7 +216,7 @@ def deposit_log_reference(x, h, m, t, v, g: LogSphericalGrid, kernel: str = "wen
                 acc[a, b, c] += w * vals
             else:
                 outside += w * m[p]
-    return _finish(g, acc, g.volumes()[:, :, None], outside, n_tri)
+    return _finish(g, acc, g.volumes()[:, :, None], outside, n_tri, tagged)
 
 
 def _log_trilinear(x, g):
@@ -247,9 +252,10 @@ def deposit_box_reference(x, h, m, t, v, b: CartesianBox, kernel: str = "wendlan
     h, m = np.asarray(h, float), np.broadcast_to(np.asarray(m, float), h.shape)
     t, t4 = _particle_temps(t)
     v = np.asarray(v, float)
+    tagged = _has_tag(v)
     lo, dx = b.lo, b.dx
     for p in range(len(h)):
-        vals = np.array([1.0, t[p], t4[p], *v[p]]) * m[p]
+        vals = np.array([1.0, t[p], t4[p], *v[p, :3], v[p, 3] if tagged else 0.0]) * m[p]
         big = R_SUPPORT * h[p]
         rng = [
             np.arange(
@@ -287,17 +293,23 @@ def deposit_box_reference(x, h, m, t, v, b: CartesianBox, kernel: str = "wendlan
                         acc[a, bb, c] += w * vals
                     else:
                         outside += w * m[p]
-    return _finish(b, acc, np.full((1, 1, 1), b.dx**3), outside, n_tri)
+    return _finish(b, acc, np.full((1, 1, 1), b.dx**3), outside, n_tri, tagged)
 
 
-def _finish(g, acc, vol, outside, n_tri) -> GasGrid:
-    """Cell fields from the accumulated sums (empty cells: rho = T = v = 0)."""
+def _has_tag(v) -> bool:
+    """True when v carries the colour tag as a 4th column."""
+    return np.ndim(v) == 2 and np.shape(v)[1] == 4
+
+
+def _finish(g, acc, vol, outside, n_tri, with_tag: bool = False) -> GasGrid:
+    """Cell fields from the accumulated sums (empty cells: rho = T = v = tag = 0)."""
     mass = acc[..., 0]
     safe = np.where(mass > 0, mass, 1.0)
     has = mass > 0
     t_mass = np.where(has, acc[..., 1] / safe, 0.0)
     t_em = np.where(has, np.maximum(acc[..., 2] / safe, 0.0) ** 0.25, 0.0)
     vel = np.where(has[..., None], acc[..., 3:6] / safe[..., None], 0.0)
+    tag = np.where(has, acc[..., 6] / safe, 0.0).astype(np.float32) if with_tag else None
     return GasGrid(
         g,
         mass,
@@ -307,6 +319,7 @@ def _finish(g, acc, vol, outside, n_tri) -> GasGrid:
         vel.astype(np.float32),
         float(outside),
         int(n_tri),
+        tag=tag,
     )
 
 
@@ -667,7 +680,8 @@ def _prepare(x, h, m, t, v):
     vals[:, 0] = m
     vals[:, 1] = m * t
     vals[:, 2] = m * t**4
-    vals[:, 3:6] = m[:, None] * v
+    vals[:, 3:6] = m[:, None] * v[:, :3]
+    vals[:, 6] = m * v[:, 3] if _has_tag(v) else 0.0
     # Deal particles to the chunks in turn (p -> chunk p mod N_CHUNKS), so expensive neighbours
     # in the list (e.g. a run of large-h halo particles) are shared out; still a fixed order.
     order = np.concatenate([np.arange(c, len(h), N_CHUNKS) for c in range(N_CHUNKS)])
@@ -726,7 +740,7 @@ def deposit_log(x, h, m, t, v, g: LogSphericalGrid, kernel: str = "wendland_c4")
     [code masses]; t: (N,) temperatures [K]; v: (N, 3) velocities [code units].
     """
     total, outside, n_tri = _log_accumulate(x, h, m, t, v, g, kernel)
-    return _finish(g, total, g.volumes()[:, :, None], outside, n_tri)
+    return _finish(g, total, g.volumes()[:, :, None], outside, n_tri, _has_tag(v))
 
 
 # Very wide particles (kernel support >= WIDE_CELLS fine angular cells, r dtheta; 24 chosen from
@@ -803,7 +817,7 @@ def deposit_log_split(x, h, m, t, v, g: LogSphericalGrid, kernel: str = "wendlan
                                               np.asarray(v)[wide], gc, kernel)  # fmt: skip
         total = total + refine_sums(acc_c, gc, g, coarsen)
         outside, n_tri = outside + out_c, n_tri + tri_c
-    grid = _finish(g, total, g.volumes()[:, :, None], outside, n_tri)
+    grid = _finish(g, total, g.volumes()[:, :, None], outside, n_tri, _has_tag(v))
     grid.extra["n_wide"] = int(wide.sum())
     return grid
 
@@ -822,4 +836,5 @@ def deposit_box(x, h, m, t, v, b: CartesianBox, kernel: str = "wendland_c4") -> 
     for c in range(1, N_CHUNKS):
         total += acc[c]
     del acc
-    return _finish(b, total, np.full((1, 1, 1), b.dx**3), res[:, 0].sum(), int(res[:, 1].sum()))
+    return _finish(b, total, np.full((1, 1, 1), b.dx**3), res[:, 0].sum(), int(res[:, 1].sum()),
+                   _has_tag(v))  # fmt: skip

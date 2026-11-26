@@ -13,7 +13,7 @@ from nebula.render.march import LineLook, RelativisticBlackbody
 from tests.helpers import check
 
 PROBE = """
-struct ProbeIn { a: vec4<f32>, b: vec4<f32>, };  // (rho, T, g, mode), (position, -)
+struct ProbeIn { a: vec4<f32>, b: vec4<f32>, };  // (rho, T, g, mode), (position, N4 tag)
 @group(0) @binding(21) var<storage, read> probe_in: array<ProbeIn>;
 @group(0) @binding(22) var<storage, read_write> probe_out: array<vec4<f32>>;
 
@@ -25,7 +25,7 @@ fn probe(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let p = probe_in[i];
     if (p.a.w > 0.5) {
-        let lo = locked_source(p.a.x, p.a.y, p.a.z, p.b.xyz);
+        let lo = locked_source(p.a.x, p.a.y, p.a.z, p.b.xyz, p.b.w);
         probe_out[2u * i] = lo.src;
         probe_out[2u * i + 1u] = vec4<f32>(lo.xyz, lo.fade);
     } else {
@@ -50,10 +50,23 @@ LOOKS = {
         drama=0.1,
     ),  # fmt: skip
     "locked_plain": dict(recipe=1, n_sat=3e13, t_fade=3e4, fade_power=3.0),
+    "locked_tags": dict(
+        recipe=1,
+        n_sat=3e13,
+        t_fade=3e4,
+        fade_power=3.0,
+        variety=1.2,
+        variety_scale=8.0,
+        variety_octaves=3,
+        dust=0.8,
+        albedo=0.5,
+        scatter=0.2,
+        tags=1,
+    ),  # N4: teal weight from the gas's tag  # fmt: skip
 }
 
 
-def _gpu_probe(look, rho, t, g, pos, mode):
+def _gpu_probe(look, rho, t, g, pos, mode, tag=None):
     import wgpu
 
     from nebula.render.device import get_device
@@ -68,6 +81,8 @@ def _gpu_probe(look, rho, t, g, pos, mode):
     inp = np.zeros((n, 8), np.float32)
     inp[:, 0], inp[:, 1], inp[:, 2], inp[:, 3] = rho, t, g, mode
     inp[:, 4:7] = pos
+    if tag is not None:
+        inp[:, 7] = tag
     usage = wgpu.BufferUsage
     buf_in = device.create_buffer_with_data(data=inp.tobytes(), usage=usage.STORAGE)
     buf_out = device.create_buffer(size=n * 32, usage=usage.STORAGE | usage.COPY_SRC)
@@ -112,11 +127,13 @@ def test_line_formulas_gpu_vs_cpu_per_sample(name):
                               lines=look)  # fmt: skip
     rho, t, g, pos = _samples()
     locked = look.recipe == 1
-    gpu = _gpu_probe(look, rho, t, g, pos, 1.0 if locked else 0.0).astype(float)
+    tag = np.asarray(np.random.default_rng(31).uniform(0, 1, len(rho)), np.float32).astype(float)
+    gpu = _gpu_probe(look, rho, t, g, pos, 1.0 if locked else 0.0, tag).astype(float)
     cpu = np.zeros_like(gpu)
     for i in range(len(rho)):
         if locked:
-            src, xyz, fade = m._locked_source(rho[i], t[i], g[i], pos[i])
+            src, xyz, fade = m._locked_source(rho[i], t[i], g[i], pos[i],
+                                              tag[i] if look.tags else None)  # fmt: skip
             cpu[i, 0], cpu[i, 1, :3], cpu[i, 1, 3] = src, xyz, fade
         else:
             cpu[i, 0] = m._line_source(rho[i], t[i], g[i], 1.0, pos[i]) / look.gain

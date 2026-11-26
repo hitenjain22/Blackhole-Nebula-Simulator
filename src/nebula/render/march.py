@@ -98,16 +98,23 @@ class Texture:
     rho: np.ndarray
     rho_t4: np.ndarray
     rho_gb: np.ndarray | None = None  # (..., 3): rho x mass-weighted gamma beta (Phase 9)
+    # N4: with colour tags, rho_gb is (..., 4): rho x (gamma beta, tag), as the GPU texture's
+    # rgba (the tag rides in its spare alpha channel)
 
 
-def texture_from_fields(grid, rho, t_em, vel=None) -> Texture:
+def texture_from_fields(grid, rho, t_em, vel=None, tag=None) -> Texture:
     """Texture from cell fields (rho in code units, T_em in K, optional mass-weighted velocity
-    (..., 3) (Phase 9: gamma beta); empty cells rho = 0)."""
+    (..., 3) (Phase 9: gamma beta) and N4 colour tag (...,); empty cells rho = 0)."""
     rho = np.asarray(rho, float)
     rt4 = rho * (np.asarray(t_em, float) / T_REF) ** 4
     if not (np.all(np.isfinite(rt4)) and rt4.max(initial=0.0) < 1e37 and rho.max() < 1e37):
         raise OverflowError("texture values would overflow float32; change T_REF or units")
     rgb = None if vel is None else (rho[..., None] * np.asarray(vel, float)).astype(np.float32)
+    if tag is not None:
+        if rgb is None:
+            rgb = np.zeros((*rho.shape, 3), np.float32)
+        rgb = np.concatenate([rgb, (rho * np.asarray(tag, float))[..., None].astype(np.float32)],
+                             axis=-1)  # fmt: skip
     return Texture(grid, rho.astype(np.float32), rt4.astype(np.float32), rgb)
 
 
@@ -117,7 +124,7 @@ def temperature_from_sample(rho, rho_t4):
 
 
 def texture_from_gasgrid(gg: GasGrid) -> Texture:
-    return texture_from_fields(gg.grid, gg.rho, gg.t_em, gg.vel)
+    return texture_from_fields(gg.grid, gg.rho, gg.t_em, gg.vel, getattr(gg, "tag", None))
 
 
 @dataclass(frozen=True)
@@ -180,6 +187,10 @@ class LineLook:
     # 25,000 K reflection glow; n_ref [cm^-3] (0 = n_sat). drama: luminance-preserving tint of
     # the blackbody toward the lines' colour, weight drama x (1 - hot fade) (Fix 4's floor).
     recipe: int = 0
+    # N4 (Hiten 2026-11-24: colours "stretching and moving around"): tags 1 = the teal weight w
+    # comes from the colour tag carried with the gas (textures' rho_gb 4th component / rho)
+    # where the textures have one, instead of the fixed pattern in space
+    tags: int = 0
     o3_base: float = 0.5
     o3_teal: float = 2.0
     teal_share: float = 0.2
@@ -270,6 +281,19 @@ def tag_noise(p, scale: float, waves, octaves: int = 1) -> np.ndarray:
     return tot / np.sqrt(norm)
 
 
+def tag_noise_many(points, scale: float, octaves: int = 1) -> np.ndarray:
+    """tag_noise's O++ pattern (noise_waves()[0]) at many points (n, 3) at once (N4 tags)."""
+    p = np.asarray(points, float)
+    w = noise_waves()[0]
+    tot, norm = np.zeros(len(p)), 0.0
+    for o in range(int(octaves)):
+        f, a = OCTAVE_FREQ**o, OCTAVE_AMP**o
+        arg = 2.0 * np.pi * f * (p @ w[:, :3].T) / scale + w[:, 3] + OCTAVE_PHASE * o
+        tot += a * np.sin(arg).sum(axis=-1) / np.sqrt(0.5 * NOISE_WAVES)
+        norm += a * a
+    return tot / np.sqrt(norm)
+
+
 @dataclass(frozen=True)
 class RelativisticBlackbody:
     """Phase 9 emission (phase-09 9.4): gas emits as a blackbody at its temperature T_em in its
@@ -315,7 +339,12 @@ class RelativisticBlackbody:
     def source_and_dtau(self, mid, e, rho, rho_t4, rho_gb, path_static):
         """(source (4,), optical depth) of a step at mid along the outward direction e."""
         t_em = temperature_from_sample(rho, rho_t4)
-        gb = np.asarray(rho_gb, float) / rho
+        rho_gb = np.asarray(rho_gb, float)
+        # N4 colour tag; with LineLook.tags on but no tag in the textures it is 0, as the GPU
+        # reads an empty alpha channel
+        tags_on = self.lines is not None and self.lines.tags
+        tag = float(rho_gb[3]) / rho if rho_gb.shape[0] == 4 else (0.0 if tags_on else None)
+        gb = rho_gb[:3] / rho
         gbl = float(np.sqrt(gb @ gb))
         if gbl > GB_MAX:
             gb = gb * (GB_MAX / gbl)
@@ -341,7 +370,7 @@ class RelativisticBlackbody:
             src = src * self._continuum_factor(rho, t_em)
             lk = self.lines
             if lk.recipe == 1:
-                lsrc, xyz_lines, fade = self._locked_source(rho, t_em, g, mid)
+                lsrc, xyz_lines, fade = self._locked_source(rho, t_em, g, mid, tag)
                 if lk.drama > 0.0:  # tint the blackbody toward the lines' colour (no light)
                     src[:3] = drama_tint(src[:3], xyz_lines, lk.drama * (1.0 - fade))
                 return src + lk.gain * path_static * doppler * lsrc / dtau, dtau
@@ -404,7 +433,7 @@ class RelativisticBlackbody:
         out[3] = g**4 * float(np.sum(j))
         return lk.gain * path_gas * out
 
-    def _locked_source(self, rho, t_em, g, mid):
+    def _locked_source(self, rho, t_em, g, mid, tag=None):
         """Round 7 locked recipe (LineLook notes): (X, Y, Z, bolometric) per code length before
         gain and path, the lines' observed XYZ before dust (for the drama tint), and the hot
         fade at t_em."""
@@ -414,11 +443,15 @@ class RelativisticBlackbody:
         if lk.variety > 0.0 and mid is not None:
             n = tag_noise(mid, lk.variety_scale, noise_waves(), lk.variety_octaves)
             w = float(smooth_weight(n[0], lk.teal_share, 3.0 * lk.variety))
+            if lk.tags and tag is not None:  # N4: the gas's own colour tag
+                w = min(max(tag, 0.0), 1.0)
             r_o3 = lk.o3_base + (lk.o3_teal - lk.o3_base) * w
             r_n2 = lk.n2_lo + (lk.n2_hi - lk.n2_lo) / (1.0 + math.exp(-lk.variety * n[1]))
             if a_v > 0.0:
                 nd = tag_noise(mid, lk.variety_scale, noise_waves_ext(), lk.variety_octaves)
                 a_v = a_v * math.exp(lk.variety * nd[DUST_PATTERN])
+        elif lk.tags and tag is not None:  # N4 without the space patterns
+            r_o3 = lk.o3_base + (lk.o3_teal - lk.o3_base) * min(max(tag, 0.0), 1.0)
         j = locked_emission_code(rho, t_em, r_o3, r_n2, lk.tables, n_sat=lk.n_sat, x_h=lk.x_h,
                                  s2_per_n2=lk.s2_per_n2, r_he1=lk.he1_ratio, t_fade=lk.t_fade,
                                  fade_power=lk.fade_power)  # fmt: skip
@@ -526,6 +559,11 @@ def _trilinear_vec(arr, fi, fj, fk, wrap_k):
     return np.array([_trilinear(arr[..., c], fi, fj, fk, wrap_k) for c in range(arr.shape[-1])])
 
 
+def _n_vel(tex) -> int:
+    """Components of a texture's rho_gb (3, or 4 with the N4 tag)."""
+    return 3 if tex.rho_gb is None else tex.rho_gb.shape[-1]
+
+
 def sample_log_rho_gb(tex: Texture, p):
     g = tex.grid
     if tex.rho_gb is None:
@@ -533,7 +571,7 @@ def sample_log_rho_gb(tex: Texture, p):
     x, y, z = float(p[0]), float(p[1]), float(p[2])
     r = math.sqrt(x * x + y * y + z * z)
     if not (g.r_min <= r <= g.r_max):
-        return np.zeros(3)
+        return np.zeros(_n_vel(tex))
     fi = math.log(r / g.r_min) / g.dlnr - 0.5
     fj = math.acos(min(max(z / r, -1.0), 1.0)) / g.dth - 0.5
     fk = (math.atan2(y, x) % (2.0 * math.pi)) / g.dph - 0.5
@@ -549,7 +587,8 @@ def sample_box_rho_gb(tex: Texture, p):
 
 def sample_rho_gb(textures, p):
     """rho x gamma beta (3,) at p, combined from the grids exactly as ``sample`` combines rho
-    (so rho_gb / rho is the mass-weighted gamma beta of the gas there)."""
+    (so rho_gb / rho is the mass-weighted gamma beta of the gas there); (4,) with the N4 tag
+    (rho x tag last) when the textures carry it."""
     base, boxes, bricks = _split(textures)
     lv = sample_log_rho_gb(base, p) if base is not None else np.zeros(3)
     if bricks is not None:

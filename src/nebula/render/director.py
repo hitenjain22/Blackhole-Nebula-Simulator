@@ -177,7 +177,11 @@ NEBULA_SETTINGS = {"gain": 1.0, "continuum_mix": 0.0, "x_h": 1.0, "x_o3": 0.03, 
                    "bloom": 0.0, "recipe": 0, "o3_base": 0.5, "o3_teal": 2.0,
                    "teal_share": 0.2, "n2_lo": 0.1, "n2_hi": 0.5, "s2_per_n2": 0.5,
                    "he1_ratio": 0.1, "scatter": 0.0, "n_ref": 0.0, "albedo": 0.0,
-                   "av_max": 1.0, "drama": 0.0, "blue": 0.0}  # fmt: skip
+                   "av_max": 1.0, "drama": 0.0, "blue": 0.0, "tags": 0,
+                   "tag_scale": 60.0}  # fmt: skip
+# tags 1 (N4, recipe 1): the teal weight is a colour tag carried with the gas, from smooth
+# noise (patches ~tag_scale code lengths) at each particle's position in the story's first
+# snapshot (ShotRenderer.particle_tags); 0 = the fixed pattern in space
 # recipe 1 and o3_base ... drama: round 7's locked line recipe and its look (march.LineLook)
 # display step only (gas_frames.compose_colour, render/tone.py), not the line model:
 # agx 0 = Phase 9's luminance filmic curve, 1 = round 7's soft gamut compression + AgX;
@@ -196,7 +200,7 @@ class ShotError(ValueError):
 
 # settings [[nebula_keys]] may change over the video (Hiten 2026-11-24's colour arc: early
 # colourful haze -> bluer as the gas heats -> blue-white at the end); switches stay fixed
-NEBULA_FIXED = ("recipe", "agx", "variety_octaves")
+NEBULA_FIXED = ("recipe", "agx", "variety_octaves", "tags", "tag_scale")
 NEBULA_KEYABLE = tuple(k for k in NEBULA_SETTINGS if k not in NEBULA_FIXED)
 
 
@@ -228,6 +232,10 @@ def check_nebula(nb: dict) -> None:
         raise ShotError("[nebula]: bloom must be 0-0.5")
     if not 0.0 <= float(nb["blue"]) <= 1.0:
         raise ShotError("[nebula]: blue must be 0-1")
+    if nb["tags"] not in (0, 1) or float(nb["tag_scale"]) <= 0:
+        raise ShotError("[nebula]: tags must be 0 or 1 and tag_scale > 0")
+    if nb["tags"] == 1 and nb["recipe"] != 1:
+        raise ShotError("[nebula]: tags need recipe = 1")
     if nb["recipe"] not in (0, 1):
         raise ShotError("[nebula]: recipe must be 0 (tables) or 1 (locked ratios)")
     if not 0.0 <= float(nb["o3_base"]) <= float(nb["o3_teal"]) <= 3.0:

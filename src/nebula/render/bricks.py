@@ -76,6 +76,7 @@ class BrickGrid:
     t_em: np.ndarray  # float32, K: (mass-weighted mean of T^4)^(1/4)
     n_trilinear: int = 0
     vel: np.ndarray | None = None  # float32 (n_bricks, B, B, B, 3): mass-weighted velocity
+    tag: np.ndarray | None = None  # float32 (n_bricks, B, B, B): mass-weighted colour tag (N4)
 
 
 @dataclass
@@ -165,13 +166,14 @@ def deposit_bricks_reference(
 ):
     """Readable deposition of (fine) particles onto the brick lattice (module docstring).
     x [code lengths], h, m [code masses] (scalar or per particle), t [K]; v (N, 3) optional
-    velocities (Phase 9: gamma beta), deposited mass-weighted like t (zero if not given)."""
+    velocities (Phase 9: gamma beta), deposited mass-weighted like t (zero if not given); a 4th
+    column of v is the N4 colour tag (gasgrid.N_FIELDS notes), deposited the same way."""
     f = get_kernel(kernel).f
     x = np.asarray(x, float)
     h = np.asarray(h, float)
     m = np.broadcast_to(np.asarray(m, float), h.shape)
     t = np.asarray(t, float)
-    nf = 2 if v is None else 5
+    nf = 2 if v is None else 2 + np.shape(v)[1]
     v = np.zeros((len(h), 3)) if v is None else np.asarray(v, float)
     dx = lattice.dx
     keys = brick_keys(x, h, dx)
@@ -185,8 +187,8 @@ def deposit_bricks_reference(
             raise AssertionError("deposit outside the allocated bricks")  # allocation bug
         acc[s, a, b, c, 0] += w * m[p]
         acc[s, a, b, c, 1] += w * m[p] * t[p] ** 4
-        if nf == 5:
-            acc[s, a, b, c, 2:5] += w * m[p] * v[p]
+        if nf > 2:
+            acc[s, a, b, c, 2:] += w * m[p] * v[p]
 
     for p in range(len(h)):
         big = R_SUPPORT * h[p]
@@ -225,12 +227,14 @@ def _finish(lattice, keys, acc, n_tri) -> BrickGrid:
     has = mass > 0
     safe = np.where(has, mass, 1.0)
     t_em = np.where(has, np.maximum(acc[..., 1] / safe, 0.0) ** 0.25, 0.0)
-    vel = None
-    if acc.shape[-1] == 5:  # velocities deposited
+    vel = tag = None
+    if acc.shape[-1] >= 5:  # velocities deposited
         vel = np.where(has[..., None], acc[..., 2:5] / safe[..., None], 0.0).astype(np.float32)
+    if acc.shape[-1] == 6:  # and the colour tag
+        tag = np.where(has, acc[..., 5] / safe, 0.0).astype(np.float32)
     rho = mass / lattice.dx**3
     return BrickGrid(lattice, keys, mass, rho.astype(np.float32), t_em.astype(np.float32),
-                     int(n_tri), vel)  # fmt: skip
+                     int(n_tri), vel, tag)  # fmt: skip
 
 
 # ---------------------------------------------------------------- fast (Numba)
@@ -339,15 +343,15 @@ def deposit_bricks(
     """Fast (Numba) brick deposition; matches deposit_bricks_reference (same chunking rule as
     gasgrid: fixed chunks summed in a fixed order, so the result is deterministic).
 
-    Without v only m and m T^4 are deposited (vel None). The accumulated fields (m, m T^4,
-    m v) are deposited in passes of as many fields as
+    Without v only m and m T^4 are deposited (vel None); a 4-column v adds the colour tag.
+    The accumulated fields (m, m T^4, m v (, m tag)) are deposited in passes of as many fields as
     fit in PASS_BYTES of per-chunk float64 accumulators (each pass repeats the same kernel
     sums for its fields, so the result does not depend on the grouping)."""
     x = np.ascontiguousarray(x, dtype=np.float64)
     h = np.ascontiguousarray(h, dtype=np.float64)
     m = np.broadcast_to(np.asarray(m, float), h.shape)
     t = np.asarray(t, float)
-    nf = 2 if v is None else 5
+    nf = 2 if v is None else 2 + np.shape(v)[1]  # m, m T^4 (, m v (, m tag))
     keys = brick_keys(x, h, lattice.dx)
     per_field = N_CHUNKS * len(keys) * BRICK**3 * 8
     if per_field > PASS_BYTES:
@@ -389,6 +393,8 @@ def texture_from_bricks(bg: BrickGrid, t_ref: float) -> BrickTexture:
     if not (np.all(np.isfinite(rt4)) and rt4.max(initial=0.0) < 1e37):
         raise OverflowError("brick texture values would overflow float32")
     rgb = None if bg.vel is None else (rho[..., None] * bg.vel).astype(np.float32)
+    if rgb is not None and getattr(bg, "tag", None) is not None:  # N4: rho x tag as a 4th part
+        rgb = np.concatenate([rgb, (rho * bg.tag)[..., None].astype(np.float32)], axis=-1)
     return BrickTexture(bg.lattice, bg.keys, bg.rho.astype(np.float32), rt4.astype(np.float32),
                         rgb)  # fmt: skip
 
@@ -427,7 +433,7 @@ def sample_bricks_rho_gb(tex: BrickTexture, p, keys_list=None):
     f = np.asarray(p, float) / tex.lattice.dx - 0.5
     i0 = np.floor(f).astype(int)
     tt = f - i0
-    out = np.zeros(3)
+    out = np.zeros(tex.rho_gb.shape[-1])  # 3, or 4 with the N4 colour tag
     for di in (0, 1):
         for dj in (0, 1):
             for dk in (0, 1):
