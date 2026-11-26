@@ -402,6 +402,36 @@ fn cell_size(p: vec3<f32>) -> f32 {
     return size;
 }
 
+// sin(2 pi x) for x in turns, accurate to ~1e-7: the angle is folded into a quarter turn
+// (sin's symmetries) and the Taylor series to y^11 is summed (next term < 6e-8 at pi/2). The
+// GPU's own sin() (Metal's fast sin) is off by up to 6e-5, which the regional tags'
+// exponentials and the dust amplified into 1e-3 colour differences (measured 2026-11-24,
+// tests/render/test_gpu_line_probe.py; AI_LOG).
+fn sin_turns(x: f32) -> f32 {
+    var s = x - round(x);  // [-0.5, 0.5] turn
+    if (s > 0.25) {
+        s = 0.5 - s;
+    } else if (s < -0.25) {
+        s = -0.5 - s;
+    }
+    let y = 6.28318531 * s;
+    let y2 = y * y;
+    return y * (1.0 + y2 * (-1.0 / 6.0 + y2 * (1.0 / 120.0 + y2 * (-1.0 / 5040.0
+        + y2 * (1.0 / 362880.0 + y2 * (-1.0 / 39916800.0))))));
+}
+
+// sin and cos of an angle in radians through sin_turns: the ray geometry placed points with
+// Metal's fast sin / cos (off by up to 6e-5), moving them by ~r x 6e-5; a surface (the round 8
+// disc) crossed at the wrong radius by that much differed from the CPU by 0.3% where its
+// opacity falls steeply (AI_LOG 2026-11-26)
+fn sin_acc(x: f32) -> f32 {
+    return sin_turns(x * 0.159154943);
+}
+
+fn cos_acc(x: f32) -> f32 {
+    return sin_turns(x * 0.159154943 + 0.25);
+}
+
 // 1 - e^-x without float32 cancellation for small x (series to x^4: relative error < 1e-8
 // for x < 0.03). Mirrors the -expm1(-dtau) of physics.radiative_transfer.transfer_step.
 fn one_minus_exp(x: f32) -> f32 {
@@ -755,36 +785,6 @@ fn escape_angle(u_in: f32, w_in: f32, phi_in: f32) -> f32 {
         phi += h;
     }
     return phi;
-}
-
-// sin(2 pi x) for x in turns, accurate to ~1e-7: the angle is folded into a quarter turn
-// (sin's symmetries) and the Taylor series to y^11 is summed (next term < 6e-8 at pi/2). The
-// GPU's own sin() (Metal's fast sin) is off by up to 6e-5, which the regional tags'
-// exponentials and the dust amplified into 1e-3 colour differences (measured 2026-11-24,
-// tests/render/test_gpu_line_probe.py; AI_LOG).
-fn sin_turns(x: f32) -> f32 {
-    var s = x - round(x);  // [-0.5, 0.5] turn
-    if (s > 0.25) {
-        s = 0.5 - s;
-    } else if (s < -0.25) {
-        s = -0.5 - s;
-    }
-    let y = 6.28318531 * s;
-    let y2 = y * y;
-    return y * (1.0 + y2 * (-1.0 / 6.0 + y2 * (1.0 / 120.0 + y2 * (-1.0 / 5040.0
-        + y2 * (1.0 / 362880.0 + y2 * (-1.0 / 39916800.0))))));
-}
-
-// sin and cos of an angle in radians through sin_turns: the ray geometry placed points with
-// Metal's fast sin / cos (off by up to 6e-5), moving them by ~r x 6e-5; a surface (the round 8
-// disc) crossed at the wrong radius by that much differed from the CPU by 0.3% where its
-// opacity falls steeply (AI_LOG 2026-11-26)
-fn sin_acc(x: f32) -> f32 {
-    return sin_turns(x * 0.159154943);
-}
-
-fn cos_acc(x: f32) -> f32 {
-    return sin_turns(x * 0.159154943 + 0.25);
 }
 
 fn ray_point(r: f32, ph: f32, e1: vec3<f32>, e2: vec3<f32>) -> vec3<f32> {

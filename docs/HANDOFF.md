@@ -23,6 +23,22 @@ exact after every step (what runs, what's uncommitted, what's next).
 
 ## 0. RESUME HERE (live status; update after every step)
 
+### 2026-11-26 overnight (Go Attack; Hiten back ~14:00)
+- Early colours: chose arc4 **right column (saturation 0.4 to 30 s, 0.7 at 60 s)**, provisional
+  (DECISIONS); in full_story_loop.toml.
+- **COMMITTED b6993b0** (full suite 461 passed): everything since 639e91c, incl. the new
+  **surface disc** ([disc] mode = "surface", tau, fine_rings; steady_disc.plane_crossing /
+  slab_optical_depth; inner_disc.DiscSurface / disc_surface; march disc_source_and_tau +
+  march_segment crossing; gas_march.wgsl DISC block, bindings 21-22; gpu_march
+  disc_table_texture / disc_params_bytes; ShotRenderer.surface_disc / model_at; tests
+  test_disc_surface.py, test_gpu_disc_surface.py) and the **accurate ray sin/cos** (sin_acc /
+  cos_acc in ray_point and the escape direction; AI_LOG 01:40).
+- Running 02:52: disc stills from git worktree `<scratchpad>/frozen_b699` (b6993b0):
+  scripts/look_disc.sh -> outputs/checks/looks/disc1_{02112,02232}_sheet.png (1920 px, loop
+  shot: now particle disc vs surface_soft tau 0.4 vs surface_solid tau 1.2, fine_rings 0.3).
+- Next: pick the disc (Go Attack), put it in full_story_loop.toml, then the low-res loop clip
+  (480 px, every 2) with camera + colours + sky + disc.
+
 ### 2026-11-25 15:10 (Hiten's choices on the 11-24 sheets)
 - **Sky LOCKED** ("perfect, don't change anything"): sky3_02232_sheet.png bottom right = [stars]
   band_style "galaxy", band_palette "cool", band_colour 1.5, n_stars 175000 -> written into
