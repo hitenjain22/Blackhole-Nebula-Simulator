@@ -121,11 +121,17 @@ h_scale = 1.5
 # thin disc fed by the torus's inner edge fills the dark gap down to the innermost stable orbit.
 # Hiten 2026-11-23 picked look C3 of outputs/checks/inner_disc/v4_02352_hole_zoom.png: cool and
 # nearly see-through ("you see the hole a bit more and the shape it creates").
+# the round 8 surface disc (Hiten 2026-11-24: "more put together and crisp"): disc1 sheets
+# (outputs/checks/looks/disc1_*_sheet.png) "surface_soft" with the fine rings halved (0.3 looked
+# like a vinyl record and would shimmer at low resolution); Go Attack choice, provisional
 [disc]
 temperature = 0.5
 density = 0.0067
 stripes = 0.5
 t_stripes = 0.1
+mode = "surface"
+tau = 0.4
+fine_rings = 0.15
 
 # rays must reach the far cloud (r 5,000) and start inside the grid (camera <= 0.9 r_max)
 [grid]
