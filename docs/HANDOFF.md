@@ -36,8 +36,30 @@ exact after every step (what runs, what's uncommitted, what's next).
 - Running 02:52: disc stills from git worktree `<scratchpad>/frozen_b699` (b6993b0):
   scripts/look_disc.sh -> outputs/checks/looks/disc1_{02112,02232}_sheet.png (1920 px, loop
   shot: now particle disc vs surface_soft tau 0.4 vs surface_solid tau 1.2, fine_rings 0.3).
-- Next: pick the disc (Go Attack), put it in full_story_loop.toml, then the low-res loop clip
-  (480 px, every 2) with camera + colours + sky + disc.
+- Disc picked (provisional): surface_soft tau 0.4, fine_rings 0.15 -> full_story_loop.toml
+  (5975c4b). Solid tau 1.2 read as a vinyl record.
+- **Loop clip done 07:53**: outputs/checks/clip_full_story_loop3.mp4 (480 px, 71.6-108 s, every
+  2nd frame; camera + arc colours + galaxy sky + surface disc). At 480 px the stars look
+  crowded (fine at 1920); last frames black = fade_out.
+- **COMMITTED 52b27bf** N4 colour tags (full suite 479 passed): tag = 4th velocity column ->
+  gasgrid N_FIELDS 7 / bricks / texture alpha -> shader Pair.v vec4 -> locked_source teal
+  weight. Off by default ([nebula] tags = 0); tags = 1 needs recipe 1; tag_scale (code units).
+- Running 08:45: tag stills from worktree `<scratchpad>/frozen_n4` (52b27bf):
+  scripts/look_tags.sh -> outputs/checks/looks/tags1_strip.png (24 s + 88 s; now vs tags
+  scale 60 vs 25).
+- tags1_strip.png done 08:55: in stills tags change little (patches shift; scale 25 smaller).
+  Their real job is motion (colour rides with the gas), so running 09:05 (nohup,
+  `<scratchpad>/tagclips.sh`, frozen_n4): 18-30 s at 480 px, tags off vs on (scale 60) ->
+  frozen_n4/outputs/checks/clip_full_story_loop{,_tags}_{notags,tags}.mp4; then join side by side.
+- Tag clips done 11:10: outputs/checks/clip_tags_side_by_side.mp4 (18-30 s; left now, right
+  tags on). Nearly identical: in this stretch colour comes mostly from heating (pink in, teal
+  out) and early saturation is 0.4; tags keep a little more pink on the returning stream.
+- Done 12:05 (nohup `<scratchpad>/crisp.sh`, frozen_n4): scripts/look_crisp.sh -> outputs/
+  checks/looks/crisp1_strip.png + crisp1_{02112,02400}_sheet.png (1920 px): now vs crisp_a (no
+  scatter veil, bloom 0.01 from 88 s) vs crisp_b (+ punchy 0.35) vs crisp_c (+ dust 1.0).
+- Questions for Hiten at 14:00: (1) the loop clip motion; (2) disc soft vs solid
+  (disc1_02112/02232 sheets); (3) early colours middle vs right of arc4_strip (right chosen);
+  (4) tags on? which scale?; (5) crisper late look: a, b or c?
 
 ### 2026-11-25 15:10 (Hiten's choices on the 11-24 sheets)
 - **Sky LOCKED** ("perfect, don't change anything"): sky3_02232_sheet.png bottom right = [stars]
@@ -681,3 +703,5 @@ pending from the Nov 19 roadmap: spin in the gas (11.3), finishing (bloom, gradi
 - 2026-11-23: Kerr steps R_NEAR 2.0 -> 0.5 (kerr_rays + shader; ~1.7x fewer steps), validated by tests/physics/test_kerr_rays.py::test_fixed_steps_match_the_reference_at_spin_0_9 (0/60 different fate, sky 1.3e-4) and the Kerr GPU tests; suite 387 passed; committed. Spin 0.9 vs none with C3: outputs/checks/inner_disc/spinc3_zoom.png (~5-6 min per moment for both pictures on the Mac). Waiting on Hiten: spin 0.9 in the story? Next suggested: his orbiting close-up camera shot.
 
 **2026-11-23 evening, Phase 14 N1 in progress ("Go Attack!").** Committed: N0 (124c64d), N1 part 1 physics (ca42902, 06a0812: physics/emission_lines.py, data/emission_lines.npz from scripts/export_emission_tables.py, expected §12 via reference/scripts/25, tests/physics/test_emission_lines.py, physics.opacity.thin_emission_fraction, units.PARSEC, scripts/nebula_swatches.py -> outputs/checks/nebula_colour_swatches.png). **Uncommitted, CPU-tested, GPU tests queued:** march.LineLook + RelativisticBlackbody(lines=), gas_march.wgsl `// #if LINES` (bindings 18-20; old shaders byte-identical), gpu_march line_textures / line_params_bytes / shader_source(lines=), director NEBULA_SETTINGS + Shot.nebula ([nebula] section), shot_render wiring, gas_frames.compose_colour(saturation=), tests/render/test_gpu_lines.py (test 6 + knob tests pass on CPU; test 4 GPU vs CPU queued after the orbit clip), scripts/look_variants.py (full-frame look sheets, for day 97 = frame 575 and 88 s = 2112). Hot fade changed to 4e4 K / power 8 (DECISIONS). Orbit clip resumed from a frozen worktree (scratchpad/frozen_clip; AI_LOG) after my shader edit crashed it at frame 88. **Always run long renders from a frozen worktree.**
+- 2026-11-26 08:45: loop3 clip done; N4 committed 52b27bf (479 passed); tag stills running.
+- 2026-11-26 12:05: crisp1 stills done (differences small); nothing running; waiting on Hiten's 5 answers.
