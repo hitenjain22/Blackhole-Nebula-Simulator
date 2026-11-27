@@ -30,7 +30,13 @@ exact after every step (what runs, what's uncommitted, what's next).
   preview outputs/checks/path_full_story_under.mp4 (looks right: edge-on at 100 s, below at 103.5).
 - Running 23:22 (nohup `<scratchpad>/r9.sh`, worktree frozen_r9 at c81f29d): look_round9.sh ->
   outputs/checks/looks/r9_strip.png (88 / 100 / 103.5 s; now / clean / bright / vivid).
-- Next: pick the best (Go Attack), put in config, low-res clip 76-115 s of the new loop.
+- r9_strip.png: picked "bright" (vivid went neon). r9b: crossing at r 30 sat INSIDE the disc
+  (flat slab over half the frame) -> disc taper [22, 32] and crossing at r 38 (c749a71 + next).
+  r9c_strip.png: 88 s compact disc + dark gap + pink/teal ring; 100 s the Interstellar view
+  (thin disc line through the shadow, lensed halo). ~0.5 s veil at the plane crossing (camera
+  inside the thin gas sheet) left as is.
+- Running ~01:00 Nov 27 (nohup `<scratchpad>/loop4.sh`, frozen_r9): clip 76-115 s 480 px ->
+  outputs/checks/clip_full_story_loop4.mp4 (~4-5 h).
 
 ### 2026-11-26 overnight (Go Attack; Hiten back ~14:00)
 - Early colours: chose arc4 **right column (saturation 0.4 to 30 s, 0.7 at 60 s)**, provisional
