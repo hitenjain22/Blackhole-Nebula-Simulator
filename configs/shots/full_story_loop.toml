@@ -145,6 +145,10 @@ t_stripes = 0.03
 mode = "surface"
 tau = 1.2
 fine_rings = 0.05
+# the disc ends by r 32 (was 50) so the camera can pass the plane side-on at r 38 outside it and
+# inside the gas ring (round 9b: at r 30 the camera sat inside the disc, a flat slab over half
+# the frame)
+taper = [22.0, 32.0]
 
 # rays must reach the far cloud (r 5,000) and start inside the grid (camera <= 0.9 r_max)
 [grid]
@@ -350,14 +354,14 @@ dir = [-0.579228, -0.579228, 0.573576]  # elev 35, az 225
 look_at = [0.0, 0.0, 0.0]
 vfov = 48.0
 
-# through the disc's plane, side-on and close (r 30, inside the gas ring's inner edge ~40, so
-# nothing hides the hole): the disc a thin line through the shadow, its lensed image arching
+# through the disc's plane, side-on and close (r 38: outside the disc, which tapers off by 32,
+# and inside the gas ring's inner edge ~40, so nothing hides the hole): the disc a thin line through the shadow, its lensed image arching
 # over and under it, flipping as we pass (Hiten 2026-11-26: "goes under it to show the switch
 # ... the accretion disk flipping"). Round 9: crossing at r 170 looked edge-on through the
 # whole ring, a fat bar hiding the hole.
 [[camera]]
 t = 100.0
-r = 30.0
+r = 38.0
 dir = [-0.258464, -0.964602, -0.052336]  # elev -3, az 255
 look_at = [0.0, 0.0, 0.0]
 vfov = 52.0
