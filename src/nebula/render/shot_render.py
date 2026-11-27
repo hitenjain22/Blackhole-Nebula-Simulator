@@ -19,6 +19,7 @@ from nebula.analysis.cloud_metrics import snapshot_temperature
 from nebula.physics.colour import chroma_lut, srgb_decode, srgb_encode
 from nebula.physics.emission_lines import smooth_weight
 from nebula.physics.redshift import gn_static_frame_velocity
+from nebula.render.backdrop import BackdropConfig
 from nebula.render.colour_data import load_cmf, load_emission_tables
 from nebula.render.director import (
     CODE_DAY,
@@ -166,6 +167,19 @@ def gpu_turn():
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
+def backdrop_config(stars: dict) -> BackdropConfig | None:
+    """The painted backdrop nebula of merged [stars] settings (None when backdrop = "none")."""
+    if stars["backdrop"] == "none":
+        return None
+    az, el = (float(v) for v in stars["backdrop_centre"])
+    return BackdropConfig(centre_az_deg=az, centre_elev_deg=el,
+                          size_deg=float(stars["backdrop_size"]),
+                          teal=float(stars["backdrop_teal"]),
+                          dust=float(stars["backdrop_dust"]),
+                          saturation=float(stars["backdrop_saturation"]),
+                          seed=int(stars["backdrop_seed"]))  # fmt: skip
+
+
 def line_look_knobs(nb: dict) -> dict:
     """march.LineLook keyword settings from merged [nebula] settings (the display-step ones
     left out; integer switches as int)."""
@@ -202,7 +216,10 @@ class ShotRenderer:
         cfg = StarFieldConfig(n_stars=int(self.stars["n_stars"]), cube_stars=not self.points,
                               band_style=str(self.stars["band_style"]),
                               band_colour_amount=float(self.stars["band_colour"]),
-                              band_palette=str(self.stars["band_palette"]))  # fmt: skip
+                              band_palette=str(self.stars["band_palette"]),
+                              backdrop=backdrop_config(self.stars),
+                              backdrop_brightness=float(
+                                  self.stars["backdrop_brightness"]))  # fmt: skip
         self.sky = sky if sky is not None else upload_cube_map(build_cube_map(cfg))
         if self.points:  # pinpoint stars: the same catalogue, drawn through the lens map
             st = generate_stars(cfg)

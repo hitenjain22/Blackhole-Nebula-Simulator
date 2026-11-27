@@ -799,3 +799,20 @@ Hiten on rounds 4-5: the colours themselves are "stunning, kind of what I imagin
   it. The plane crossings are kept quick, at r 170-220.
 - Hiten: disc ripples. They are our fake fine_rings + stripes; the disc reaching nearly to the
   shadow is real (ISCO 2.32 at spin 0.9). Round 9 tries the solid disc (tau 1.2) without them.
+
+## 2026-11-27 Painted backdrop nebula (Hiten: "lets do the painted one for right now")
+- Rule 7 change, agreed with Hiten 2026-11-27: the build spec's backdrop (N3: bake a simulated
+  Act 1 nebula from a multi-day Phantom run) is replaced **for now** by a painted one
+  (render/backdrop.py): layered, domain-warped value noise (filaments, ridges, separate dust
+  lanes, a teal oxygen-rich core, a faint diffuse glow) in the locked recipe's own line colours
+  (H-dominated pink, O III-rich teal at 10^4 K, pulled into the sRGB gamut). Labelled cheat: not
+  simulated, feels no gravity, at infinity (no parallax). The simulated N3 bake can replace it.
+- It is baked once (CPU, Numba; cached in outputs/cache/backdrop) into the sky cube map, so the
+  existing GPU sky lookup lenses it exactly as it lenses the galaxy band: no new shader code.
+  NumPy reference vs Numba agree to ~1e-16 (tests/render/test_backdrop.py).
+- Layers instead of a march in depth: any continuous depth march (radial or along a fixed axis)
+  smeared the far-away shapes into streaks (outputs/checks/backdrop_t2/t3 views); a zero-depth
+  test showed none (t4), so the "depth" is 3 decorrelated layers with front dust dimming back.
+- Settings in [stars]: backdrop = "nebula", backdrop_brightness (vs the band), backdrop_centre
+  [az, elev] (default [85, -20]: behind the hole in the opening view), backdrop_size (sigma,
+  45 deg), backdrop_teal, backdrop_dust, backdrop_saturation (0.7), backdrop_seed.

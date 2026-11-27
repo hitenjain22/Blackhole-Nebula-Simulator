@@ -25,6 +25,7 @@ import numpy as np
 import wgpu
 from scipy.ndimage import map_coordinates
 
+from nebula.render.backdrop import BackdropConfig, baked_faces
 from nebula.render.device import get_device, load_shader, run_items
 from nebula.units import H_PLANCK, K_B, C
 
@@ -74,6 +75,11 @@ class StarFieldConfig:
     # galaxy palette: "warm" (tan bulge, reddening lanes) or "cool" (Hiten 2026-11-24 disliked
     # the yellowish look: a faintly warm bulge, blue-white disc, lanes that barely redden)
     band_palette: str = "warm"
+    # the painted backdrop nebula (render/backdrop.py; Hiten 2026-11-27), None = none; its
+    # 99.5th-percentile radiance is backdrop_brightness x the band's reference level
+    # (band_brightness x the mean star radiance)
+    backdrop: BackdropConfig | None = None
+    backdrop_brightness: float = 1.0
 
 
 # --------------------------------------------------------------------------- geometry
@@ -511,6 +517,10 @@ def build_cube_map(cfg: StarFieldConfig | None = None) -> CubeMap:
         mean_radiance = stars.flux.sum() / (4 * np.pi) * BAND_REF_STARS / cfg.n_stars
         for face in range(6):
             faces[face] += band_radiance(texel_directions(face, size), cfg, mean_radiance)
+    if cfg.backdrop is not None:
+        mean_radiance = stars.flux.sum() / (4 * np.pi) * BAND_REF_STARS / cfg.n_stars
+        level = cfg.backdrop_brightness * cfg.band_brightness * mean_radiance
+        faces += level * baked_faces(cfg.backdrop, size, texel_directions, texel_solid_angles)
     return _finish(faces, stars.flux.sum())
 
 

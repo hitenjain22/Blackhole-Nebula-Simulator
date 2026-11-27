@@ -137,9 +137,17 @@ CHECK_OVERSAMPLE = 8
 STAR_SETTINGS = {"mode": "cube", "n_stars": 100_000, "brightness": 1.0, "gamma": 1.0,
                  "mag_ref": 1.0, "band_exposure": None, "size_deg": 0.0,
                  "band_style": "classic", "band_colour": 1.0,
-                 "band_palette": "warm"}  # fmt: skip
+                 "band_palette": "warm", "backdrop": "none", "backdrop_brightness": 2.0,
+                 "backdrop_centre": [85.0, -20.0], "backdrop_size": 45.0,
+                 "backdrop_teal": 0.0, "backdrop_dust": 1.0, "backdrop_saturation": 0.7,
+                 "backdrop_seed": 11}  # fmt: skip
 # band_style "classic" (milestone) or "galaxy" (bulge, dust lanes, star clouds, faint colours;
 # starfield.galaxy_band); band_colour: scales the galaxy band's faint colours (0 = grey)
+# backdrop "nebula" (Hiten 2026-11-27): the painted backdrop nebula baked into the sky
+# (render/backdrop.py; labelled cheat); backdrop_brightness: its level relative to the band;
+# backdrop_centre [azimuth, elevation] degrees; backdrop_size: Gaussian sigma (degrees);
+# backdrop_teal: more (+) / less (-) oxygen glow; backdrop_dust: dark lanes; backdrop_saturation
+# 0-1: colour strength; backdrop_seed: the pattern
 
 
 # [gas] look settings (render/gas_look.py; DECISIONS 2026-11-19): h_scale (smoothing length
@@ -497,6 +505,14 @@ class Shot:
                 raise ShotError("[stars]: band_colour must be 0-3")
             if st["band_palette"] not in ("warm", "cool"):
                 raise ShotError('[stars]: band_palette must be "warm" or "cool"')
+            if st["backdrop"] not in ("none", "nebula"):
+                raise ShotError('[stars]: backdrop must be "none" or "nebula"')
+            if len(st["backdrop_centre"]) != 2 or not -90 <= float(st["backdrop_centre"][1]) <= 90:
+                raise ShotError("[stars]: backdrop_centre must be [azimuth, elevation -90..90]")
+            if min(float(st["backdrop_brightness"]), float(st["backdrop_size"])) <= 0:
+                raise ShotError("[stars]: backdrop_brightness and backdrop_size must be positive")
+            if float(st["backdrop_dust"]) < 0 or not 0 <= float(st["backdrop_saturation"]) <= 1:
+                raise ShotError("[stars]: backdrop_dust >= 0 and backdrop_saturation 0-1 needed")
             if st["mode"] == "points" and self.colour != "true":
                 raise ShotError('[stars]: mode = "points" needs colour = "true"')
             if not 0.0 < float(st["gamma"]) <= 1.0:
