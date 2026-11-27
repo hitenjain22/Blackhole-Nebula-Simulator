@@ -44,7 +44,7 @@ from numba import njit, prange
 LAYER_SHIFT = 37.3
 N_STEPS = 3
 GLOW = 0.003
-FREQ = 5.0
+FREQ = 3.0
 WARP = 0.9
 GAS_CUT = 0.55
 GAS_POW = 2.0
