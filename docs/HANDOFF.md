@@ -23,6 +23,15 @@ exact after every step (what runs, what's uncommitted, what's next).
 
 ## 0. RESUME HERE (live status; update after every step)
 
+### 2026-11-26 evening (Go Attack: "fix things, make things look perfect ... fake things")
+- Hiten's answers: loop must go UNDER the disc (flip); likes solid disc but not the ripples;
+  surrounding gas "so dark and dulled out" (main problem); crisp better (judge side-on).
+- COMMITTED c81f29d: new under-the-disc loop (DECISIONS 2026-11-26), shot 115 s; lensed path
+  preview outputs/checks/path_full_story_under.mp4 (looks right: edge-on at 100 s, below at 103.5).
+- Running 23:22 (nohup `<scratchpad>/r9.sh`, worktree frozen_r9 at c81f29d): look_round9.sh ->
+  outputs/checks/looks/r9_strip.png (88 / 100 / 103.5 s; now / clean / bright / vivid).
+- Next: pick the best (Go Attack), put in config, low-res clip 76-115 s of the new loop.
+
 ### 2026-11-26 overnight (Go Attack; Hiten back ~14:00)
 - Early colours: chose arc4 **right column (saturation 0.4 to 30 s, 0.7 at 60 s)**, provisional
   (DECISIONS); in full_story_loop.toml.

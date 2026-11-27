@@ -87,30 +87,41 @@ drama = 0.15
 blue = 0.15
 scatter = 0.15
 bloom = 0.04
+punchy = 0.0
+gain = 3.0
+dust = 0.6
 
+# round 9 (Hiten 2026-11-26: crisp "looks so much better"; the gas "so dark and dulled
+# out"): from 88 s no scattered-light veil, bloom 0.01, AgX punchy 0.35, line gain 3 -> 6,
+# dust 0.6 -> 0.3, less blue grade and more saturation (r9_strip.png "bright")
 [[nebula_keys]]
 t = 88.0
-saturation = 0.95
+saturation = 1.1
 drama = 0.1
-blue = 0.3
-scatter = 0.06
-bloom = 0.025
+blue = 0.15
+scatter = 0.0
+bloom = 0.01
+punchy = 0.35
+gain = 6.0
+dust = 0.3
 
 [[nebula_keys]]
 t = 104.0
-saturation = 0.9
+saturation = 1.05
 drama = 0.05
-blue = 0.7
-scatter = 0.03
-bloom = 0.02
+blue = 0.45
+scatter = 0.0
+bloom = 0.01
+punchy = 0.35
 
 [[nebula_keys]]
 t = 112.0
 saturation = 0.85
 drama = 0.0
 blue = 0.95
-scatter = 0.03
-bloom = 0.02
+scatter = 0.0
+bloom = 0.01
+punchy = 0.35
 
 # Softer gas (Hiten 2026-11-19: softer blobs look best for the cost; outputs/checks/
 # gas_look_options.png): each particle drawn with 1.5x its smoothing length (render/gas_look.py).
@@ -125,13 +136,15 @@ h_scale = 1.5
 # (outputs/checks/looks/disc1_*_sheet.png) "surface_soft" with the fine rings halved (0.3 looked
 # like a vinyl record and would shimmer at low resolution); Go Attack choice, provisional
 [disc]
+# round 9 (Hiten 2026-11-26: likes the solid disc, not "so many ripples"): solid (tau 1.2), the
+# fake fine rings and stripes turned nearly off (a faint texture keeps it crisp, not a blur)
 temperature = 0.5
 density = 0.0067
-stripes = 0.5
-t_stripes = 0.1
+stripes = 0.15
+t_stripes = 0.03
 mode = "surface"
-tau = 0.4
-fine_rings = 0.15
+tau = 1.2
+fine_rings = 0.05
 
 # rays must reach the far cloud (r 5,000) and start inside the grid (camera <= 0.9 r_max)
 [grid]
@@ -332,24 +345,27 @@ vfov = 48.0
 # coming down the far side
 [[camera]]
 t = 97.0
-r = 150.0
+r = 90.0
 dir = [-0.579228, -0.579228, 0.573576]  # elev 35, az 225
 look_at = [0.0, 0.0, 0.0]
 vfov = 48.0
 
-# through the disc's plane, side-on: the disc a thin line, its lensed image flipping round the
-# shadow (Hiten 2026-11-26: "goes under it to show the switch ... the accretion disk flipping")
+# through the disc's plane, side-on and close (r 30, inside the gas ring's inner edge ~40, so
+# nothing hides the hole): the disc a thin line through the shadow, its lensed image arching
+# over and under it, flipping as we pass (Hiten 2026-11-26: "goes under it to show the switch
+# ... the accretion disk flipping"). Round 9: crossing at r 170 looked edge-on through the
+# whole ring, a fat bar hiding the hole.
 [[camera]]
 t = 100.0
-r = 170.0
-dir = [-0.257834, -0.962250, -0.087156]  # elev -5, az 255
+r = 30.0
+dir = [-0.258464, -0.964602, -0.052336]  # elev -3, az 255
 look_at = [0.0, 0.0, 0.0]
-vfov = 48.0
+vfov = 52.0
 
 # underneath: the disc from below, the halo now over the top of the shadow from the other side
 [[camera]]
 t = 103.5
-r = 170.0
+r = 70.0
 dir = [0.122788, -0.696364, -0.707107]  # elev -45, az 280
 look_at = [0.0, 0.0, 0.0]
 vfov = 48.0
