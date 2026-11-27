@@ -186,22 +186,25 @@ def test_retime_steady_speed_and_continuous_edges():
 
 def test_loop_shot_has_no_stops():
     """configs/shots/full_story_loop.toml: steady speed through the loop, the start angle
-    reached again, valid frame plan settings."""
+    reached again, valid frame plan settings; the camera passes under the disc (Hiten
+    2026-11-26: "goes under it to show ... the accretion disk flipping")."""
     from nebula.render.director import Shot, _direction_path, path_parameter
 
     s = Shot.load("configs/shots/full_story_loop.toml")
     c = _direction_path(s)
-    t = np.arange(78.0, 108.0, 0.05)
+    t = np.arange(78.0, 115.0, 0.05)
     d = c(path_parameter(s, t, c))
     sp = np.degrees(np.arccos(np.clip(np.sum(d[1:] * d[:-1], 1), -1, 1))) / 0.05
     tm = 0.5 * (t[1:] + t[:-1])
-    mid = (tm > 82.5) & (tm < 102.5)
-    check("loop: steady speed 82-103 s (relative spread)", 0.0,
+    mid = (tm > 82.5) & (tm < 109.5)
+    check("loop: steady speed 82-110 s (relative spread)", 0.0,
           float(np.ptp(sp[mid]) / sp[mid].mean()), atol=1e-2)  # fmt: skip
     start = c(np.array([78.0]))[0]
-    late = t > 95.0
+    late = t > 104.0
     away = np.degrees(np.arccos(np.clip(d[late] @ start, -1, 1)))
     check("loop comes back to the start angle (deg)", 0.0, float(away.min()), atol=0.5)
+    low = float(np.degrees(np.arcsin(np.clip(d[:, 2], -1, 1))).min())
+    check("loop goes under the disc: lowest elevation below -40 deg", True, low < -40.0)
 
 
 def test_camera_speed_settings_checked(tmp_path):

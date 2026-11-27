@@ -16,7 +16,7 @@ opacity = "thermal"
 # (DECISIONS 2026-11-17): B the long wait (50-60 s), C the crash (60-78 s), D the ring
 # (78-98 s), then a slow pull back and around to 108 s, fading to black.
 fps = 24
-duration = 108.0
+duration = 115.0  # 108 -> 115 (2026-11-26: the loop now goes under the disc too)
 fade_out = 4.0  # 4 s (was 6): the loop closes at ~104 s, then fades (Hiten 2026-11-24)
 width = 640
 height = 360
@@ -97,7 +97,7 @@ scatter = 0.06
 bloom = 0.025
 
 [[nebula_keys]]
-t = 100.0
+t = 104.0
 saturation = 0.9
 drama = 0.05
 blue = 0.7
@@ -105,7 +105,7 @@ scatter = 0.03
 bloom = 0.02
 
 [[nebula_keys]]
-t = 106.0
+t = 112.0
 saturation = 0.85
 drama = 0.0
 blue = 0.95
@@ -324,31 +324,48 @@ vfov = 48.0
 # nearly straight over the top: the disc a full ring around a round shadow
 [[camera]]
 t = 93.0
-r = 130.0
+r = 140.0
 dir = [-0.047600, 0.130780, 0.990268]  # elev 82, az 110
 look_at = [0.0, 0.0, 0.0]
 vfov = 48.0
 
 # coming down the far side
 [[camera]]
-t = 96.5
-r = 130.0
-dir = [-0.181243, -0.497961, 0.848048]  # elev 58, az 250
+t = 97.0
+r = 150.0
+dir = [-0.579228, -0.579228, 0.573576]  # elev 35, az 225
 look_at = [0.0, 0.0, 0.0]
 vfov = 48.0
 
-# low behind the disc: the halo from the back, the bright side swapped (the flip)
+# through the disc's plane, side-on: the disc a thin line, its lensed image flipping round the
+# shadow (Hiten 2026-11-26: "goes under it to show the switch ... the accretion disk flipping")
 [[camera]]
-t = 100.5
-r = 140.0
-dir = [-0.034369, -0.984208, 0.173648]  # elev 10, az 268
+t = 100.0
+r = 170.0
+dir = [-0.257834, -0.962250, -0.087156]  # elev -5, az 255
 look_at = [0.0, 0.0, 0.0]
 vfov = 48.0
+
+# underneath: the disc from below, the halo now over the top of the shadow from the other side
+[[camera]]
+t = 103.5
+r = 170.0
+dir = [0.122788, -0.696364, -0.707107]  # elev -45, az 280
+look_at = [0.0, 0.0, 0.0]
+vfov = 48.0
+
+# coming back up through the plane on the near side
+[[camera]]
+t = 107.0
+r = 220.0
+dir = [0.564863, -0.806707, -0.173648]  # elev -10, az 305
+look_at = [0.0, 0.0, 0.0]
+vfov = 47.0
 
 # back at the start angle (elev 32, az -45 = 315, as at 78 s): one full loop round the hole
 # (Hiten 2026-11-24: "go back to a similar ending angle to the beginning angle")
 [[camera]]
-t = 103.0
+t = 110.0
 r = 380.0
 dir = [0.599661, -0.599661, 0.529919]  # elev 32, az 315
 look_at = [0.0, 0.0, 0.0]
@@ -356,9 +373,9 @@ vfov = 45.0
 
 # pull back for the fade, still drifting round (no stop)
 [[camera]]
-t = 108.0
+t = 115.0
 r = 1100.0
-dir = [0.751312, -0.350348, 0.559193]  # elev 34, az 335
+dir = [0.751363, -0.350366, 0.559193]  # elev 34, az 335
 look_at = [0.0, 0.0, 0.0]
 vfov = 40.0
 
@@ -366,7 +383,7 @@ vfov = 40.0
 # with the same horizon it started with (a transported up vector comes back turned)
 [camera_roll]
 free_from = 82.0
-free_to = 103.0
+free_to = 110.0
 blend = 3.0
 
 # steady speed round the loop (Hiten 2026-11-24: it "comes to a stop" on the diagonal and over
@@ -374,7 +391,7 @@ blend = 3.0
 # (to the end: the camera passes the start angle at ~102 s, then eases out over the pull-back)
 [camera_speed]
 from = 78.0
-to = 108.0
+to = 115.0
 ease_in = 4.0
 ease_out = 5.0
 
@@ -439,7 +456,7 @@ t = 98.0
 day = 304.0
 
 [[time]]
-t = 108.0
+t = 115.0
 day = 316.2
 
 [[exposure]]
@@ -447,5 +464,5 @@ t = 0.0
 stops = -1.0
 
 [[exposure]]
-t = 108.0
+t = 115.0
 stops = -1.0
