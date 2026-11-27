@@ -47,9 +47,16 @@ e = json.loads((FINAL / "exposures.json").read_text())["full_story"]
 strength = float(shot.auto_exposure["strength"])
 
 
+# the approved render's per-frame exposure, held at its last value past its end (a shot may now
+# run longer than the approved 108 s one, e.g. the 115 s under-the-disc loop)
+e_adapt = np.asarray(e[2], dtype=float)
+n_max = max(len(plan.video_t), len(e_adapt))
+e_adapt = np.concatenate([e_adapt, np.full(n_max - len(e_adapt), e_adapt[-1])])
+
+
 def renderer(s, p, w, h, ns, probing=False):
     r = SR.ShotRenderer(s, p, tl, width=w, height=h, n_sub=ns)
-    r.base, r.adapt = SR.Exposure(*e[:2]), np.asarray(e[2]).copy()
+    r.base, r.adapt = SR.Exposure(*e[:2]), e_adapt.copy()
     r._probing = probing
     return r
 
@@ -73,7 +80,8 @@ else:
     stops = []
     for t in pt:
         i = min(int(round(t * fps)), len(plan.video_t) - 1)
-        stops.append(strength * float(np.log2(level(pa, i) / level(pb, i))))
+        ib = min(i, len(plan0.video_t) - 1)  # the reference shot may be shorter: hold its end
+        stops.append(strength * float(np.log2(level(pa, i) / level(pb, ib))))
         print(f"probe {t:5.1f} s: {stops[-1]:+.2f} stops", flush=True)
     stops_file.write_text(json.dumps(stops))
 r = renderer(shot, plan, width, height, n_sub)
@@ -83,7 +91,7 @@ for i in frames:
     if (out / f"{i:05d}.png").exists():  # resumed: keep the frame
         imgs.append(iio.imread(out / f"{i:05d}.png"))
         continue
-    r.adapt[i] = e[2][i] + float(np.interp(i / fps, pt, stops))
+    r.adapt[i] = e_adapt[i] + float(np.interp(i / fps, pt, stops))
     t_start = time.perf_counter()
     img = r.frame(i)
     iio.imwrite(out / f"{i:05d}.png", img)
