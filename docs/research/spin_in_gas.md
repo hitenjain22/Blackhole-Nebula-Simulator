@@ -73,3 +73,37 @@ runs, B is the honest "properly" answer; else A. C can be layered on either for 
 Sources: Liptai & Price 2019 (arXiv:1901.08064); Liptai, Price, Mandel & Lodato 2019
 (arXiv:1910.10154); Nealon, Price & Nixon 2015 (arXiv:1501.01687); Phantom source (GPL-3.0,
 read only, not copied).
+
+## Benchmark result (2026-11-28 night, nebula-sim-2, ~/bench_spin, manifest.json)
+
+Same start for all: R6.6 torus dump 600 (day ~300, 90k live particles), 8 threads, c4d-highcpu-8.
+
+| Run | Build | Wall time per 1000 code units (~5.9 h of story) | Step |
+|---|---|---|---|
+| GN, with cooling (production settings) | ours (patched) | 492 s | 0.12 (our orbit limit) |
+| GN, no cooling | ours (patched) | 447 s (536 s for 1200) | 0.12 |
+| GR Kerr a = 0.9, aligned, no cooling | Phantom GR, unpatched | 2,798 s | 0.24 |
+| GR Kerr a = 0.9, tilted 30 deg, no cooling | Phantom GR, unpatched | 2,630 s | 0.24 |
+
+**GR is ~5.5-6x slower** (each step ~11x dearer; it takes steps twice as long). Tilt changes nothing.
+
+Found on the way (AI_LOG 2026-11-28):
+- Our nebula patch does not compile in the GR build (uses the GN external-force module). Port needed.
+- Phantom GR refuses Gammie beta cooling (it assumes Omega = r^-1.5): our beta cooling needs a GR
+  version (cooling time from the Kerr orbital frequency) before any GR production run.
+
+## Cost estimate for the combined turbulence + tilted-spin run (100k, days 0-316)
+
+From the story runs' history: days 0-104 a few hours, days 104-235 ~25 h (R6.1_100k_ph_b),
+days 235-316 ~23.5 h (R6.6): **~55 h of VM time on GN today (~$20 at ~$0.35/h)**.
+
+| Option | How | Wall time | Cloud cost | Code work first |
+|---|---|---|---|---|
+| A. GN + Lense-Thirring patch | whole run in our patched GN build | ~2.5 days | ~$20-25 | LT + quadrupole force in the patch, tested vs the exact Kerr nodal rate (1-2 days) |
+| B. Full GR all the way | GR build for days 0-316 | ~12-13 days | ~$100-110 | port patch + GR beta cooling (2-3 days) |
+| **B'. Hybrid** | GN days 0-235 (infall, crash; spin effects there are tiny: ~1.7 deg per pericentre at 30 deg tilt), then GR from day 235 (torus) | ~1.3 + 5.4 days | **~$55** | as B, plus a GN -> GR dump hand-over test |
+
+Measured, not guessed, except: the turbulent cloud may change the step sizes (the 10k trials will
+show), and the GR inner edge (ISCO 2.3 vs 6) is cut by the accretion radius 15 in both.
+Recommendation: **A** if the wobble is the goal (it gives the ring's slow half-turn tilt at ~1% of the
+exact rate, cheapest, soonest); **B'** if Hiten wants "proper" full GR for the torus phase.

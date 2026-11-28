@@ -2,6 +2,7 @@
 starting dump, for production runs in Phantom (DECISIONS 2026-11-03, Phantom engine).
 
     uv run --with sarracen --with scikit-learn python scripts/phantom_ic.py OUT TEMPLATE n=50000 [seed=1]
+        [turb_mach=1.5 turb_seed=1]   (turbulent kicks, phase-14 N4; off by default)
 
 Phantom units: length GM/c^2, mass M_bh, time GM/c^3 (so G = c = 1 as in our code; Phantom's
 generalised Newtonian force reads c from the units). Our gas masses use a separate scale (the
@@ -22,6 +23,7 @@ from nebula import units
 from nebula.physics.kernels import DEFAULT_ETA
 from nebula.sim.cloud import cloud_ic
 from nebula.sim.coupled import CoupledConfig
+from nebula.sim.turbulent_cloud import add_turbulence
 
 PH_G, PH_C = 6.672041e-8, 2.997924e10  # cgs, Phantom physcon.f90 (gg, c)
 
@@ -33,12 +35,22 @@ def main():
     hc = replace(CoupledConfig().hydro, eos=opts.get("eos", "gasrad"))
     seed = int(opts["seed"]) if "seed" in opts else None  # random glass carving (R6.5)
     ic = cloud_ic(n, radius, seed, hydro=hc)
+    # turbulent kicks (N4 step 1): off unless asked, so earlier runs' dumps reproduce
+    ic = add_turbulence(ic, float(opts.get("turb_mach", 0)), int(opts.get("turb_seed", 1)), radius)
     bh = units.BlackHoleUnits()
     m_code = hc.gas_units.mass_kg_per_code * ic.mass[0] / bh.mass_kg  # particle mass in M_bh
     # u: ours is in c^2 per unit mass, the same in Phantom's units (velocity unit c)
     sdf = sarracen.SarracenDataFrame(
-        {"x": ic.x[:, 0], "y": ic.x[:, 1], "z": ic.x[:, 2], "vx": ic.v[:, 0], "vy": ic.v[:, 1],
-         "vz": ic.v[:, 2], "h": ic.h, "u": ic.u}  # fmt: skip
+        {
+            "x": ic.x[:, 0],
+            "y": ic.x[:, 1],
+            "z": ic.x[:, 2],
+            "vx": ic.v[:, 0],
+            "vy": ic.v[:, 1],
+            "vz": ic.v[:, 2],
+            "h": ic.h,
+            "u": ic.u,
+        }  # fmt: skip
     )
     # Phantom's own G and c (src/main/physcon.f90), so G = c = 1 hold exactly in its code units
     # (its GN force checks G = 1; ours, CODATA 2018, differ by 3e-4: the length and time units

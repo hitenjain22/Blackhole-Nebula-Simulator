@@ -67,3 +67,21 @@ def turbulent_velocities(x: np.ndarray, m: np.ndarray, radius: float, rms_speed:
     dv = remove_bulk_motion(x, interpolate_periodic(field, x, centre - radius, 2 * radius), m)
     rms = np.sqrt((m * (dv**2).sum(1)).sum() / m.sum())
     return dv * (rms_speed / rms)
+
+
+def add_turbulence(ic, mach: float, seed: int, radius: float, n_grid: int = 128):
+    """A copy of a CloudIC (sim/cloud.py) with turbulent kicks of rms speed mach x c_s(10^4 K)
+    added to its velocities (N4 step 1; docs/research/n4_lumpy_cloud_plan.md). mach = 0 returns
+    the cloud unchanged, so old runs reproduce. The centre of mass, its velocity and the
+    cloud's spin about it are unchanged (remove_bulk_motion), so the tested orbit is kept."""
+    from dataclasses import replace
+
+    from nebula.sim.cloud import CLOUD_TEMPERATURE
+    from nebula.units import gas_sound_speed_from_temperature
+
+    if mach <= 0:
+        return ic
+    c_s = float(gas_sound_speed_from_temperature(CLOUD_TEMPERATURE))
+    dv = turbulent_velocities(ic.x, ic.mass, radius, mach * c_s, np.random.default_rng(seed),
+                              n_grid=n_grid)  # fmt: skip
+    return replace(ic, v=ic.v + dv)
