@@ -42,17 +42,25 @@ band_style = "galaxy"
 band_palette = "cool"
 band_colour = 1.5
 # painted backdrop (rounds bd3/bd4, Hiten 2026-11-27: one connected giant cloud, the blob looks
-# torn out of it; then "bigger" and matching the gas's colour and glow where it comes out): body
-# beyond the blob's start, a whiter glow (knot) just behind it, wake along its path to the hole
+# torn out of it; then tip1, his "it looks like a random circle": bd3's first-column shape, an
+# arm reaching toward the hole with the blob ripping out of its tip; then "the blob coming off
+# should be from the edge": the wake ends at the blob's start, so nothing runs ahead of it):
+# body beyond the blob's start, a textured glow (knot) on the blob's start; edge1 (Go Attack
+# pick): knot 0.4, less white (0.3), so it reads as the cloud's own glow, not a white ball
 backdrop = "nebula"
-backdrop_centre = [20.0, -5.0]
-backdrop_size = 42.0
-backdrop_aspect = 0.55
+backdrop_centre = [15.0, -8.0]
+backdrop_size = 33.0
+backdrop_aspect = 0.5
 backdrop_angle = 10.0
-backdrop_trail = [[45.0, -14.5], [85.0, -24.0]]
+backdrop_trail = [[38.0, -13.0], [54.0, -16.6]]
 backdrop_trail_width = 3.0
-backdrop_knot = 2.0
-backdrop_knot_width = 2.5
+backdrop_knot = 0.4
+backdrop_knot_white = 0.3
+backdrop_knot_width = 2.0
+backdrop_knot_at = [49.6, -15.6]
+# crisper cloud (Hiten 2026-11-27: the background as in his 4K mix of frame 2376; bdc_strip.png
+# right column, Go Attack pick): backdrop.clear_look at full strength
+backdrop_clarity = 1.0
 backdrop_brightness = 5.0
 
 # Nebula colours: round 7's D look with the colour arc arc2 (Hiten 2026-11-24 chose arc2's
@@ -79,21 +87,34 @@ bloom = 0.04
 t_fade = 3e4
 fade_power = 3.0
 
-# early colours cut hard (Hiten 2026-11-25: "remove a lot more color ... looks really bad and
-# out of place"; arc4_strip.png right column, saturation 0.4; Go Attack choice, provisional)
+# early colours (2026-11-25 cut to saturation 0.4; then Hiten 2026-11-27: the stream after the
+# hole "tends to be a really dull green"): tip1 "tip_pink" (Hiten's pick, tip1_strip.png 3rd
+# column): saturation 0.8 and less oxygen teal (teal_share 0.05, o3_teal 1.0) to 30 s
 [[nebula_keys]]
 t = 0.0
-saturation = 0.4
+saturation = 0.8
 drama = 0.25
 blue = 0.0
-scatter = 0.2
+scatter = 0.05
+bloom = 0.01
+teal_share = 0.05
+o3_teal = 1.0
+
+# the blob's glow low until it starts stretching (Hiten 2026-11-27: "turn down the glow just a
+# tad more until it starts to stretch out"; edge2_strip.png middle column, Go Attack pick):
+# soft-glow looks back to 0.04 / 0.2 by 12 s (a lower gas gain is undone by auto exposure)
+[[nebula_keys]]
+t = 12.0
 bloom = 0.04
+scatter = 0.2
 
 [[nebula_keys]]
 t = 30.0
-saturation = 0.4
+saturation = 0.8
 drama = 0.2
 blue = 0.0
+teal_share = 0.05
+o3_teal = 1.0
 
 [[nebula_keys]]
 t = 60.0
@@ -105,6 +126,8 @@ bloom = 0.04
 punchy = 0.0
 gain = 3.0
 dust = 0.6
+teal_share = 0.2
+o3_teal = 2.0
 
 # round 9 (Hiten 2026-11-26: crisp "looks so much better"; the gas "so dark and dulled
 # out"): from 88 s no scattered-light veil, bloom 0.01, AgX punchy 0.35, line gain 3 -> 6,

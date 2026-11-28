@@ -26,7 +26,8 @@ def test_fast_matches_reference():
     """Rule 2: the Numba march equals the NumPy reference (same arithmetic, so to rounding)."""
     wake = B.BackdropConfig(centre_az_deg=15.0, centre_elev_deg=-8.0, size_deg=30.0, aspect=0.5,
                             angle_deg=10.0, trail_from=(38.0, -13.0), trail_to=(85.0, -24.0),
-                            trail_width_deg=3.5, knot=2.0, knot_width_deg=5.0)  # fmt: skip
+                            trail_width_deg=3.5, knot=2.0, knot_width_deg=5.0,
+                            knot_at=(50.0, -15.0))  # fmt: skip
     for cfg in (B.BackdropConfig(), B.BackdropConfig(teal=0.4, dust=2.0, saturation=1.0, seed=3),
                 wake):  # fmt: skip
         d = _near_centre(cfg, 300)
@@ -103,7 +104,8 @@ def test_shot_settings_checked(tmp_path):
     src = re.sub(r"(?m)^backdrop.* = .*\n", "", src)  # the shot may set a backdrop already
     for bad, msg in (('backdrop = "fog"', "backdrop must"), ("backdrop_saturation = 2.0", "0-1"),
                      ("backdrop_centre = [0.0, 120.0]", "elevation"),
-                     ("backdrop_size = 0.0", "positive")):  # fmt: skip
+                     ("backdrop_size = 0.0", "positive"),
+                     ("backdrop_clarity = 1.5", "backdrop_clarity")):  # fmt: skip
         f = tmp_path / "s.toml"
         f.write_text(src.replace("[stars]\n", f"[stars]\n{bad}\n", 1))
         with pytest.raises(ShotError, match=msg):
@@ -153,3 +155,45 @@ def test_knot_glows_where_the_wake_starts():
     far = np.array([B._sky(-150.0, 40.0)])
     check("knot: nothing far away", 0.0, float(np.abs(B.radiance_fast(far, knot)).max()),
           atol=0.0)  # fmt: skip
+
+
+def test_knot_sits_at_knot_at():
+    """With knot_at set, the knot glows there (the blob's start), not at the wake's start."""
+    kw = dict(centre_az_deg=15.0, centre_elev_deg=-8.0, size_deg=20.0, trail_from=(38.0, -13.0),
+              trail_to=(85.0, -24.0), knot=2.0, knot_width_deg=2.0)  # fmt: skip
+    moved = B.BackdropConfig(**kw, knot_at=(50.0, -15.6))
+    here, there = np.array([B._sky(50.0, -15.6)]), np.array([B._sky(38.0, -13.0)])
+    lum = lambda c, d: float(B.radiance_fast(d, c)[0] @ B.LUMA)  # noqa: E731
+    plain = B.BackdropConfig(**{**kw, "knot": 0.0})
+    check("knot_at: lit there (x3 vs no knot)", True, lum(moved, here) > 3 * lum(plain, here))
+    check("knot_at: not at the wake's start (within 10% of no knot)", True,
+          lum(moved, there) < 1.1 * lum(plain, there) + 1e-30)  # fmt: skip
+
+
+def test_clear_look():
+    """clarity 0 changes nothing; > 0 keeps hue order, raises colour strength, darkens dim
+    fill relative to bright wisps (crisper), and the bake stays normalized."""
+    rgb = np.array([[0.9, 0.5, 0.7], [0.09, 0.05, 0.07], [0.3, 0.3, 0.3]])
+    check("clear_look 0: unchanged", 0.0, float(np.abs(B.clear_look(rgb, 0.0) - rgb).max()),
+          atol=0.0)  # fmt: skip
+    out = B.clear_look(rgb, 0.8)
+    sat = lambda c: (c.max(-1) - c.min(-1)) / c.max(-1)  # noqa: E731
+    check("clear_look: colour stronger (pink texel)", True, bool(sat(out[0]) > sat(rgb[0])))
+    check("clear_look: channel order kept", True,
+          bool(np.all(np.argsort(out[:2], -1) == np.argsort(rgb[:2], -1))))  # fmt: skip
+    y = lambda c: float(c @ B.LUMA)  # noqa: E731
+    check("clear_look: dim / bright ratio lower (crisper)", True,
+          bool(y(out[1]) / y(out[0]) < y(rgb[1]) / y(rgb[0])))  # fmt: skip
+    check("clear_look: grey loses most of its light", True, bool(y(out[2]) < 0.5 * y(rgb[2])))
+
+
+def test_bake_with_clarity_normalized(tmp_path, monkeypatch):
+    monkeypatch.setattr(B, "CACHE", tmp_path)
+    monkeypatch.setattr(B, "BAKE_FACE", 24)
+    a = B.baked_faces(B.BackdropConfig(clarity=0.7), 24, texel_directions, texel_solid_angles)
+    lum = (a @ B.LUMA).ravel()
+    w = np.tile(texel_solid_angles(24).ravel(), 6)
+    order = np.argsort(lum)
+    cum = np.cumsum(w[order]) / w.sum()
+    check("bake with clarity: 99.5th percentile luminance", 1.0,
+          float(lum[order][np.searchsorted(cum, 0.995)]), rtol=1e-12)  # fmt: skip

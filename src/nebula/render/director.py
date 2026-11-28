@@ -142,7 +142,8 @@ STAR_SETTINGS = {"mode": "cube", "n_stars": 100_000, "brightness": 1.0, "gamma":
                  "backdrop_teal": 0.0, "backdrop_dust": 1.0, "backdrop_saturation": 0.7,
                  "backdrop_seed": 11, "backdrop_aspect": 0.6, "backdrop_angle": 0.0,
                  "backdrop_trail": [], "backdrop_trail_width": 3.0, "backdrop_knot": 0.0,
-                 "backdrop_knot_width": 4.0, "backdrop_knot_white": 0.6}  # fmt: skip
+                 "backdrop_knot_width": 4.0, "backdrop_knot_white": 0.6,
+                 "backdrop_knot_at": [], "backdrop_clarity": 0.0}  # fmt: skip
 # band_style "classic" (milestone) or "galaxy" (bulge, dust lanes, star clouds, faint colours;
 # starfield.galaxy_band); band_colour: scales the galaxy band's faint colours (0 = grey)
 # backdrop "nebula" (Hiten 2026-11-27): the painted backdrop nebula baked into the sky
@@ -155,6 +156,9 @@ STAR_SETTINGS = {"mode": "cube", "n_stars": 100_000, "brightness": 1.0, "gamma":
 # the opening, so it looks torn out of the cloud), backdrop_trail_width (deg)
 # backdrop_knot (0 = none), _knot_width (deg), _knot_white (0-1): a glow where the wake leaves
 # the cloud, pulled toward white to match the infalling gas there (Hiten 2026-11-27)
+# backdrop_knot_at [az, elev] (or []: the wake's start): where the knot sits (the blob's start)
+# backdrop_clarity 0-1: crisper cloud (backdrop.clear_look: less grey veil, darker fill;
+# Hiten 2026-11-27, the background as in the clarity-graded still of frame 2376)
 
 
 # [gas] look settings (render/gas_look.py; DECISIONS 2026-11-19): h_scale (smoothing length
@@ -534,6 +538,10 @@ class Shot:
             if (float(st["backdrop_knot"]) < 0 or float(st["backdrop_knot_width"]) <= 0
                     or not 0 <= float(st["backdrop_knot_white"]) <= 1):  # fmt: skip
                 raise ShotError("[stars]: backdrop_knot >= 0, _knot_width > 0, _knot_white 0-1")
+            if len(st["backdrop_knot_at"]) not in (0, 2):
+                raise ShotError("[stars]: backdrop_knot_at must be [] or [az, elev]")
+            if not 0 <= float(st["backdrop_clarity"]) <= 1:
+                raise ShotError("[stars]: backdrop_clarity must be 0-1")
             if st["mode"] == "points" and self.colour != "true":
                 raise ShotError('[stars]: mode = "points" needs colour = "true"')
             if not 0.0 < float(st["gamma"]) <= 1.0:

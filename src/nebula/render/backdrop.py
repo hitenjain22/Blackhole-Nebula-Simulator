@@ -28,11 +28,13 @@ outputs/checks/backdrop_t2/t3):
            (0.3 + 2 ridge(2q)^3))   (5 / 6 / 4 octaves; ridge = 1 - |2 fbm - 1|: filaments)
   wake gas g += TRAIL_GAIN t max(fbm(STREAK_ALONG s + k, delta / w STREAK_PERP + k, 0.37 k)
            - 0.25, 0)^1.5   (4 octaves: streaks along the wake)
-  knot     (with a wake and knot > 0) a glow round ``trail_from``, where the infalling gas leaves
-           the cloud (Hiten 2026-11-27: match the gas cloud's colour and glow as it comes out):
-           e = KNOT_SCALE knot exp(-a^2 / 2 knot_width^2) (0.3 + 2 fbm(p/2 + 91)^2), a = angle
-           to trail_from; emission only (no absorption, not masked by the body), its colour
-           pulled toward white by knot_white (the infalling gas renders near white there)
+  knot     (with a wake and knot > 0) a glow where the infalling gas leaves the cloud (Hiten
+           2026-11-27: match the gas cloud's colour and glow as it comes out):
+           e = KNOT_SCALE knot exp(-a^2 / 2 knot_width^2) (0.3 + 2 fbm(p/2 + 91)^2)
+           (0.4 + 1.2 ridge^2) (the nebula's filaments), a = angle to ``knot_at`` (default
+           trail_from; the blob's start, so it is the cloud's torn tip); emission only (no
+           absorption, not masked by the body), its colour pulled toward white by knot_white
+           (the infalling gas renders near white there)
   dust     k = dust m max(fbm(1.3 q + 51) - DUST_CUT, 0)   (5 octaves; its own lanes)
   teal     w = clip((fbm(0.4 q + 71) - 0.5) / 0.15 + teal_bias, 0, 1) smoothstepped, times
            a hot core exp(-theta^2 / 2 (0.6 size)^2): oxygen glow in the heart of the nebula
@@ -44,7 +46,12 @@ outputs/checks/backdrop_t2/t3):
 fbm(x) = sum_o 0.5^o v(2.03^o x + o 17.1) / sum_o 0.5^o, v = value noise on the integer
 lattice (hash of the cell corners, quintic-smoothed trilinear interpolation), in [0, 1].
 Finally the radiance is scaled so its 99.5th percentile (by solid angle) has luminance 1; the
-sky's level (starfield.build_cube_map) multiplies it.
+sky's level (starfield.build_cube_map) multiplies it. With ``clarity`` c > 0 (Hiten 2026-11-27:
+the background cloud as crisp as the clarity-graded still of frame 2376, the black hole and gas
+untouched) the baked radiance is then graded per texel (``clear_look``; no blur, so no cube-face
+seams): a grey share CLEAR_GREY c min(R, G, B) is taken off (hue kept, colour stronger), the
+luminance raised to the power 1 + CLEAR_POW c (dim fill darker, bright wisps kept: crisper), and
+the result scaled back to the 99.5th-percentile normalization.
 
 Two copies of the march: ``radiance_reference`` (plain vectorized NumPy, the readable original)
 and ``_radiance_fast`` (Numba, rays in parallel); tests/render/test_backdrop.py checks they agree.
@@ -92,10 +99,12 @@ class BackdropConfig:
     knot: float = 0.0  # glow where the wake leaves the cloud (0 = none; needs a trail)
     knot_width_deg: float = 4.0
     knot_white: float = 0.6  # 0 = the cloud's colours, 1 = white
+    knot_at: tuple | None = None  # (az, elev) deg of the knot; None = trail_from
     teal: float = 0.0  # teal_bias: more (+) or less (-) oxygen glow
     dust: float = 1.0  # dark lanes' strength
     saturation: float = 0.7  # colour strength (0 = grey, 1 = the line colours)
     seed: int = 11
+    clarity: float = 0.0  # crisper look after the bake (0 = none; clear_look)
 
 
 def _gamut_colour(rgb: np.ndarray) -> np.ndarray:
@@ -142,6 +151,11 @@ def _trail(cfg: BackdropConfig, rot: np.ndarray):
     n = np.cross(a, b)
     arc = float(np.arctan2(np.linalg.norm(n), a @ b))
     return a, n / np.linalg.norm(n), arc
+
+
+def _knot_dir(cfg: BackdropConfig, rot: np.ndarray, ta: np.ndarray) -> np.ndarray:
+    """The knot's direction in the nebula's frame (knot_at, else the wake's start ta)."""
+    return ta if cfg.knot_at is None else rot @ _sky(*cfg.knot_at)
 
 
 def _frame(cfg: BackdropConfig) -> np.ndarray:
@@ -231,7 +245,7 @@ def radiance_reference(d: np.ndarray, cfg: BackdropConfig) -> np.ndarray:
         delta = sarc = tr = np.zeros(len(dl))
     kn = np.zeros(len(dl))
     if arc > 0.0 and cfg.knot > 0.0:
-        ka = np.arccos(np.clip(dl @ ta, -1.0, 1.0))
+        ka = np.arccos(np.clip(dl @ _knot_dir(cfg, rot, ta), -1.0, 1.0))
         kn = KNOT_SCALE * cfg.knot * np.exp(-0.5 * (ka / np.radians(cfg.knot_width_deg)) ** 2)
     core = np.exp(-0.5 * (theta / (0.6 * sig)) ** 2)
     ds = 1.0 / N_STEPS
@@ -245,9 +259,9 @@ def radiance_reference(d: np.ndarray, cfg: BackdropConfig) -> np.ndarray:
         qz = pz + WARP * _fbm_ref(px * 0.5 + 37.0, py * 0.5 + 37.0, pz * 0.5 + 37.0, 3, sd + 300)
         lumps = 0.3 + 2.0 * _fbm_ref(px / 2 + 91.0, py / 2 + 91.0, pz / 2 + 91.0, 5, sd + 800) ** 2
         fill = FILL * lumps
-        e = kn * lumps
         base = np.maximum(_fbm_ref(qx, qy, qz, 6, sd) - GAS_CUT, 0.0)
         ridge = 1.0 - np.abs(2.0 * _fbm_ref(2 * qx, 2 * qy, 2 * qz, 4, sd + 500) - 1.0)
+        e = kn * lumps * (0.4 + 1.2 * ridge**2)  # the nebula's own filaments
         g = m * (fill + base**GAS_POW * (0.3 + 2.0 * ridge**3))
         if arc > 0.0:
             st = _fbm_ref(STREAK_ALONG * sarc + k, delta / tw_w * STREAK_PERP + k,
@@ -318,7 +332,7 @@ def _smooth(z):
 
 @njit(cache=True, parallel=True)
 def _radiance_fast(dl, sig, aspect, ca, sa, ta, tn, arc, tw_w, dust, teal_bias, sat, sd, pink,
-                   teal, knot, knot_w, knot_white):  # fmt: skip
+                   teal, knot, knot_w, knot_white, kv):  # fmt: skip
     n = dl.shape[0]
     out = np.zeros((n, 3))
     ds = 1.0 / N_STEPS
@@ -347,7 +361,7 @@ def _radiance_fast(dl, sig, aspect, ca, sa, ta, tn, arc, tw_w, dust, teal_bias, 
                   * (1.0 - _smooth((sarc - 0.55) / 0.45)))  # fmt: skip
         kn = 0.0
         if arc > 0.0 and knot > 0.0:
-            ka = np.arccos(min(max(dl[i, 0] * ta[0] + dl[i, 1] * ta[1] + dl[i, 2] * ta[2], -1.0),
+            ka = np.arccos(min(max(dl[i, 0] * kv[0] + dl[i, 1] * kv[1] + dl[i, 2] * kv[2], -1.0),
                                1.0))  # fmt: skip
             kn = KNOT_SCALE * knot * np.exp(-0.5 * (ka / knot_w) ** 2)
         if body < 1e-4 and tr < 1e-4 and kn < 1e-4 * KNOT_SCALE:  # nothing to march here
@@ -365,9 +379,9 @@ def _radiance_fast(dl, sig, aspect, ca, sa, ta, tn, arc, tw_w, dust, teal_bias, 
             qz = pz + WARP * _fbm(px * 0.5 + 37.0, py * 0.5 + 37.0, pz * 0.5 + 37.0, 3, sd + 300)
             lumps = 0.3 + 2.0 * _fbm(px / 2 + 91.0, py / 2 + 91.0, pz / 2 + 91.0, 5, sd + 800) ** 2
             fill = FILL * lumps
-            e = kn * lumps
             base = max(_fbm(qx, qy, qz, 6, sd) - GAS_CUT, 0.0)
             ridge = 1.0 - abs(2.0 * _fbm(2 * qx, 2 * qy, 2 * qz, 4, sd + 500) - 1.0)
+            e = kn * lumps * (0.4 + 1.2 * ridge**2)  # the nebula's own filaments
             g = m * (fill + base**GAS_POW * (0.3 + 2.0 * ridge**3))
             if arc > 0.0:
                 st = _fbm(STREAK_ALONG * sarc + k, delta / tw_w * STREAK_PERP + k, 0.37 * k, 4,
@@ -400,10 +414,35 @@ def radiance_fast(d: np.ndarray, cfg: BackdropConfig) -> np.ndarray:
                           float(np.radians(cfg.trail_width_deg)), float(cfg.dust),
                           float(cfg.teal), float(cfg.saturation), int(cfg.seed), pink, teal,
                           float(cfg.knot), float(np.radians(cfg.knot_width_deg)),
-                          float(cfg.knot_white))  # fmt: skip
+                          float(cfg.knot_white), _knot_dir(cfg, rot, ta))  # fmt: skip
 
 
 # --------------------------------------------------------------------------- the baked sky layer
+
+CLEAR_GREY = 0.6
+CLEAR_POW = 0.8
+
+
+def clear_look(rgb: np.ndarray, clarity: float) -> np.ndarray:
+    """Clarity grade of normalized linear radiance (..., 3) (99.5th percentile luminance 1):
+    rgb' = rgb - CLEAR_GREY c min(rgb); Y' = Y^(1 + CLEAR_POW c); rgb'' = rgb' Y' / Y (Y the
+    Rec. 709 luminance of rgb'). Not renormalized here (baked_faces does that). A look choice
+    (Hiten 2026-11-27), not physics; c = 0 returns the input."""
+    if clarity <= 0:
+        return rgb
+    out = rgb - CLEAR_GREY * clarity * rgb.min(axis=-1, keepdims=True)
+    y = np.maximum(out @ LUMA, 0.0)[..., None]
+    scale = np.where(y > 0, np.maximum(y, 1e-30) ** (CLEAR_POW * clarity), 0.0)
+    return np.maximum(out * scale, 0.0)
+
+
+def _normalize(low: np.ndarray, solid_angles, n: int) -> np.ndarray:
+    lum = (low @ LUMA).ravel()
+    w = np.tile(solid_angles(n).ravel(), 6)
+    order = np.argsort(lum)
+    cum = np.cumsum(w[order]) / w.sum()
+    return low / max(float(lum[order][np.searchsorted(cum, 0.995)]), 1e-30)
+
 
 BAKE_FACE = 1024  # bake resolution per cube face (the nebula is smooth); upsampled to the sky's
 CACHE = Path(__file__).resolve().parents[3] / "outputs/cache/backdrop"
@@ -417,7 +456,8 @@ def _key(cfg: BackdropConfig, face: int) -> str:
 
 def baked_faces(cfg: BackdropConfig, face_size: int, texel_directions, solid_angles):
     """The backdrop's radiance on the sky cube (6, face_size, face_size, 3), normalized so its
-    99.5th percentile (by solid angle) has luminance 1: baked at BAKE_FACE (cached on disk,
+    99.5th percentile (by solid angle) has luminance 1 (after clear_look when cfg.clarity > 0):
+    baked at BAKE_FACE (cached on disk,
     keyed by the settings and this module's source), bilinearly upsampled per face."""
     from scipy.ndimage import zoom
 
@@ -428,12 +468,9 @@ def baked_faces(cfg: BackdropConfig, face_size: int, texel_directions, solid_ang
     else:
         low = np.stack([radiance_fast(texel_directions(f, n).reshape(-1, 3), cfg).reshape(n, n, 3)
                         for f in range(6)])  # fmt: skip
-        lum = (low @ LUMA).ravel()
-        w = np.tile(solid_angles(n).ravel(), 6)
-        order = np.argsort(lum)
-        cum = np.cumsum(w[order]) / w.sum()
-        p995 = float(lum[order][np.searchsorted(cum, 0.995)])
-        low = low / max(p995, 1e-30)
+        low = _normalize(low, solid_angles, n)
+        if cfg.clarity > 0:
+            low = _normalize(clear_look(low, cfg.clarity), solid_angles, n)
         path.parent.mkdir(parents=True, exist_ok=True)
         np.save(path, low)
     if n == face_size:

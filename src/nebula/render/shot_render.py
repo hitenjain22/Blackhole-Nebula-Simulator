@@ -184,7 +184,9 @@ def backdrop_config(stars: dict) -> BackdropConfig | None:
                           saturation=float(stars["backdrop_saturation"]),
                           seed=int(stars["backdrop_seed"]), knot=float(stars["backdrop_knot"]),
                           knot_width_deg=float(stars["backdrop_knot_width"]),
-                          knot_white=float(stars["backdrop_knot_white"]))  # fmt: skip
+                          knot_white=float(stars["backdrop_knot_white"]),
+                          knot_at=tuple(float(v) for v in stars["backdrop_knot_at"])
+                          or None, clarity=float(stars["backdrop_clarity"]))  # fmt: skip
 
 
 LOOK_FADE_SETTINGS = ("haze_cut", "near_fade")  # [nebula] keys for the model (march.look_fade)
