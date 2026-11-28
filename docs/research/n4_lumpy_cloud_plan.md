@@ -41,3 +41,12 @@ turbulence make the clumps (Bonnell & Rice 2008; Mapelli & Trani 2016). Hand-pla
 
 Recommendation: do steps 1-2 next; plan ONE new production run that carries both the turbulence
 and the spin (tilted), after the spin benchmark.
+
+## Step 2 result (2026-11-28 04:50 PST, nebula-sim-2 ~/runs_ph/N4_trials_10k, commit 85155df)
+
+10k particles, Mach 0 / 1 / 2 (same seed), R6.1_100k_ph_b physics, apocentre to day 93: ~84 s
+each. Picture: outputs/checks/turbulent_cloud_trials_zoom.png (and _mach0-1-2.png, wide).
+Mach 0 stays a smooth egg; Mach 1 roughens; **Mach 2 tears the edges and grows a dense filament
+by day ~56** that runs along the stream at day 84. At 10k the lumps are coarse: 100k will show
+finer ones. Suggested (Hiten's pick): Mach 2 (or 1.5) for the production run; hand-placed density
+lumps (step 3) look unnecessary.
