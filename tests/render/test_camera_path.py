@@ -185,10 +185,11 @@ def test_retime_steady_speed_and_continuous_edges():
 
 
 def test_loop_shot_has_no_stops():
-    """configs/shots/full_story_loop.toml: steady speed through the loop, the start angle
-    reached again, valid frame plan settings; the camera passes under the disc (Hiten
-    2026-11-26: "goes under it to show ... the accretion disk flipping")."""
-    from nebula.render.director import Shot, _direction_path, path_parameter
+    """configs/shots/full_story_loop.toml: steady speed through the loop; the camera passes
+    under the disc (Hiten 2026-11-26: "goes under it to show ... the accretion disk flipping")
+    and stays there, upside down, zooming out to the end (Hiten 2026-11-27: no flip back to
+    the start angle; replaces the old "comes back to the start angle" check)."""
+    from nebula.render.director import Shot, _direction_path, hand_over_roll, path_parameter
 
     s = Shot.load("configs/shots/full_story_loop.toml")
     c = _direction_path(s)
@@ -196,15 +197,17 @@ def test_loop_shot_has_no_stops():
     d = c(path_parameter(s, t, c))
     sp = np.degrees(np.arccos(np.clip(np.sum(d[1:] * d[:-1], 1), -1, 1))) / 0.05
     tm = 0.5 * (t[1:] + t[:-1])
-    mid = (tm > 82.5) & (tm < 109.5)
-    check("loop: steady speed 82-110 s (relative spread)", 0.0,
+    mid = (tm > 82.5) & (tm < 100.0)
+    check("loop: steady speed 82-100 s (relative spread)", 0.0,
           float(np.ptp(sp[mid]) / sp[mid].mean()), atol=1e-2)  # fmt: skip
-    start = c(np.array([78.0]))[0]
-    late = t > 104.0
-    away = np.degrees(np.arccos(np.clip(d[late] @ start, -1, 1)))
-    check("loop comes back to the start angle (deg)", 0.0, float(away.min()), atol=0.5)
-    low = float(np.degrees(np.arcsin(np.clip(d[:, 2], -1, 1))).min())
-    check("loop goes under the disc: lowest elevation below -40 deg", True, low < -40.0)
+    elev = np.degrees(np.arcsin(np.clip(d[:, 2], -1, 1)))
+    check("loop goes under the disc: lowest elevation below -40 deg", True, elev.min() < -40.0)
+    check("stays under the disc from 103.5 s to the end (max elevation < -40)", True,
+          bool(elev[t >= 103.5].max() < -40.0))  # fmt: skip
+    vt = np.arange(0.0, s.duration, 1.0 / s.fps)
+    pos = c(path_parameter(s, vt, c))
+    check("no roll back to world up at the end (deg)", 0.0,
+          hand_over_roll(s, vt, -pos), atol=0.0)  # fmt: skip
 
 
 def test_camera_speed_settings_checked(tmp_path):

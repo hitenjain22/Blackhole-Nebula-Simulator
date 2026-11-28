@@ -102,6 +102,29 @@ class Texture:
     # rgba (the tag rides in its spare alpha channel)
 
 
+def _smoothstep01(z: float) -> float:
+    z = min(max(z, 0.0), 1.0)
+    return z * z * (3.0 - 2.0 * z)
+
+
+def look_fade(rho: float, d_cam: float, haze_cut: float = 0.0, near_fade: float = 0.0) -> float:
+    """Weight on a gas step's path (a labelled look cheat, not physics; Hiten 2026-11-27 "a tad
+    bit less hazy", DECISIONS 2026-11-27): scaling the path thins the step's gas, its glow and
+    its absorption alike.
+
+    haze: 0 where rho <= haze_cut / 10, 1 where rho >= haze_cut, a smoothstep in rho between
+    (the thin, puffed-up gas round the ring that veils the picture); haze_cut 0 = off.
+    near: 0 within 0.4 near_fade of the camera, 1 beyond near_fade, a smoothstep between (the
+    camera crosses the disc's plane inside the gas); near_fade 0 = off. Code units (rho, d).
+    GPU copy: gas_march.wgsl haze_weight x near_weight."""
+    w = 1.0
+    if haze_cut > 0.0:
+        w *= _smoothstep01((rho / haze_cut - 0.1) / 0.9)
+    if near_fade > 0.0:
+        w *= _smoothstep01((d_cam - 0.4 * near_fade) / (0.6 * near_fade))
+    return w
+
+
 def texture_from_fields(grid, rho, t_em, vel=None, tag=None) -> Texture:
     """Texture from cell fields (rho in code units, T_em in K, optional mass-weighted velocity
     (..., 3) (Phase 9: gamma beta) and N4 colour tag (...,); empty cells rho = 0)."""
@@ -324,6 +347,11 @@ class RelativisticBlackbody:
     # round 8: the inner disc as a thin emitting slab (render.inner_disc.DiscSurface), crossed
     # in march_segment; None = no surface disc
     disc: object | None = None
+    # look cheats (look_fade; DECISIONS 2026-11-27): thin-gas haze cut [code density] and the
+    # fade of gas and disc near the camera [code length] at cam_pos; 0 = off
+    haze_cut: float = 0.0
+    near_fade: float = 0.0
+    cam_pos: tuple | None = None
     relativistic = True
 
     def __post_init__(self):
@@ -403,6 +431,9 @@ class RelativisticBlackbody:
             g = float(redshift_factor(r, gb, n_light, self.r_cam))
         path_factor = float(gas_frame_path_factor(gb, n_light))
         tau = float(slab_optical_depth(tau_p, float(e @ n), path_factor))
+        if self.near_fade > 0.0:  # look_fade near the camera (gas_march.wgsl disc_cross)
+            dc = x - np.asarray(self.cam_pos, float)
+            tau *= look_fade(1.0, float(np.sqrt(dc @ dc)), 0.0, self.near_fade)
         t_obs = g * t_d
         src = np.zeros(4)
         src[:3] = blackbody_xyz_lut(t_obs, self.log_t, self.log_chroma)
@@ -690,6 +721,10 @@ def march_segment(textures, model, a, b, intensity=0.0, transmission=1.0, curved
                 q = p + ds * e
                 dr = float(np.sqrt(q @ q) - np.sqrt(p @ p))
                 path = float(schw_static_proper_length(ds, dr, r_mid))
+            haze, near = getattr(model, "haze_cut", 0.0), getattr(model, "near_fade", 0.0)
+            if haze > 0.0 or near > 0.0:  # look cheats (look_fade); 1 when both are off
+                dc = mid - np.asarray(model.cam_pos if near > 0.0 else mid, float)
+                path *= look_fade(lr, float(np.sqrt(dc @ dc)), haze, near)
             if rel:
                 src, dtau = model.source_and_dtau(mid, e, lr, lt, sample_rho_gb(textures, mid),
                                                   path)  # fmt: skip

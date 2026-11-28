@@ -267,7 +267,8 @@ def gas_params_bytes(textures, model: GreyBlackbody | RelativisticBlackbody,
         [
             g.r_min, g.r_max, g.dlnr, g.dth,
             g.dph, step_fraction, T_STOP, BLEND_CELLS,
-            model.kappa, s_scale, 0.0, 0.0,
+            model.kappa, s_scale, getattr(model, "haze_cut", 0.0),
+            getattr(model, "near_fade", 0.0),
         ],
         np.float32,
     )  # fmt: skip

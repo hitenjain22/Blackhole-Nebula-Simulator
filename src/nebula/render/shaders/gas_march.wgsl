@@ -32,7 +32,7 @@ struct BoxParams {
 struct GasParams {
     grid: vec4<f32>,    // r_min, r_max, dln r, dtheta
     grid2: vec4<f32>,   // dphi, step fraction, T_STOP, blend cells
-    model: vec4<f32>,   // kappa (code units), S scale = sigma T_REF^4 / pi (SI), -, -
+    model: vec4<f32>,   // kappa (code units), S scale = sigma T_REF^4 / pi (SI), haze_cut, near_fade
     ngrid: vec4<u32>,   // nr, ntheta, nphi, -
     box0: BoxParams,
     box1: BoxParams,
@@ -505,7 +505,8 @@ fn march_chord(a: vec3<f32>, b: vec3<f32>, st_in: MarchState) -> MarchState {
         if (alpha > 0.0 && r_mid > 2.0) {
         // #endif
             let q = p + ds * e;
-            let path = proper_length(ds, length(q) - length(p), r_mid);
+            let path = proper_length(ds, length(q) - length(p), r_mid)
+                * haze_weight(f.x) * near_weight(length(mid - cam.pos.xyz));
             // #if COLOUR
             // march.RHO_MIN_COLOUR: subnormal float32 residues would give 0/0 below
             if (f.x > gas.colour2.z) {
@@ -1146,6 +1147,25 @@ fn locked_source(rho: f32, t: f32, g: f32, pos: vec3<f32>, tag: f32) -> LockedOu
 // #endif
 
 
+// march.look_fade (look cheats, DECISIONS 2026-11-27; tests/render/test_look_fade.py): weight
+// on a gas step's path. gas.model.z = haze_cut (0 = off): thin gas fades out below it;
+// gas.model.w = near_fade (0 = off): gas and the surface disc fade out near the camera.
+fn haze_weight(rho: f32) -> f32 {
+    if (gas.model.z <= 0.0) {
+        return 1.0;
+    }
+    let z = clamp((rho / gas.model.z - 0.1) / 0.9, 0.0, 1.0);
+    return z * z * (3.0 - 2.0 * z);
+}
+
+fn near_weight(d: f32) -> f32 {
+    if (gas.model.w <= 0.0) {
+        return 1.0;
+    }
+    let z = clamp((d - 0.4 * gas.model.w) / (0.6 * gas.model.w), 0.0, 1.0);
+    return z * z * (3.0 - 2.0 * z);
+}
+
 // #if DISC
 // Round 8: the inner disc as a thin emitting slab. Float32 twin of
 // march.RelativisticBlackbody.disc_source_and_tau (crossed in march.march_segment), with
@@ -1203,7 +1223,8 @@ fn disc_cross(x: vec3<f32>, e: vec3<f32>, st_in: MarchState) -> MarchState {
     // #else
     let g = lapse / sqrt(1.0 - 2.0 / length(cam.pos.xyz)) / doppler;
     // #endif
-    let tau = td.y * doppler / max(abs(dot(e, nrm)), 1.0 / dp.misc.x);
+    let tau = td.y * doppler / max(abs(dot(e, nrm)), 1.0 / dp.misc.x)
+        * near_weight(length(x - cam.pos.xyz));  // march.look_fade near the camera
     let t_obs = g * td.x;
     let q = t_obs / T_REF_F;
     let bol = gas.model.y * (q * q) * (q * q);

@@ -68,7 +68,10 @@ def shot_for(v):
 
 def renderer(shot, w, h, n_sub, probing=False):
     r = SR.ShotRenderer(shot, plan, tl, width=w, height=h, n_sub=n_sub)
-    r.base, r.adapt = SR.Exposure(*e[:2]), np.asarray(e[2]).copy()
+    # shots longer than the approved render hold its last exposure (as scripts/shot_clip.py)
+    a = np.asarray(e[2], dtype=float)
+    a = np.concatenate([a, np.full(max(len(plan.video_t) - len(a), 0), a[-1])])
+    r.base, r.adapt = SR.Exposure(*e[:2]), a
     r._feeds, r._probing = feeds, probing
     return r
 

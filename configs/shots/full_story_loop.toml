@@ -41,10 +41,25 @@ band_exposure = 1.0757394861345457e-04
 band_style = "galaxy"
 band_palette = "cool"
 band_colour = 1.5
+# painted backdrop (rounds bd3/bd4, Hiten 2026-11-27: one connected giant cloud, the blob looks
+# torn out of it; then "bigger" and matching the gas's colour and glow where it comes out): body
+# beyond the blob's start, a whiter glow (knot) just behind it, wake along its path to the hole
+backdrop = "nebula"
+backdrop_centre = [20.0, -5.0]
+backdrop_size = 42.0
+backdrop_aspect = 0.55
+backdrop_angle = 10.0
+backdrop_trail = [[45.0, -14.5], [85.0, -24.0]]
+backdrop_trail_width = 3.0
+backdrop_knot = 2.0
+backdrop_knot_width = 2.5
+backdrop_brightness = 5.0
 
 # Nebula colours: round 7's D look with the colour arc arc2 (Hiten 2026-11-24 chose arc2's
 # 88 s and 100 s frames, outputs/checks/looks/arc2_strip.png right column).
 [nebula]
+# fade gas and disc near the camera (round 10; look cheat, DECISIONS 2026-11-27)
+near_fade = 25.0
 gain = 3.0
 continuum_mix = 0.5
 variety = 1.5
@@ -145,10 +160,13 @@ t_stripes = 0.03
 mode = "surface"
 tau = 1.2
 fine_rings = 0.05
-# the disc ends by r 32 (was 50) so the camera can pass the plane side-on at r 38 outside it and
-# inside the gas ring (round 9b: at r 30 the camera sat inside the disc, a flat slab over half
-# the frame)
-taper = [22.0, 32.0]
+# round 10 (Hiten 2026-11-27: disc and ring "all one thing"): the disc reaches the gas ring
+# again (taper 35-50, as before round 9b); the camera's crossing at r ~38 no longer slices a
+# slab because [nebula] near_fade fades disc and gas within ~25 of the camera
+taper = [35.0, 50.0]
+# the disc's inner edge at r 10, not the ISCO (Hiten 2026-11-27 picked this look on all three
+# r10 frames: a dark gap round the shadow with the lensed rings inside, less milky round the hole)
+r_in = 10.0
 
 # rays must reach the far cloud (r 5,000) and start inside the grid (camera <= 0.9 r_max)
 [grid]
@@ -374,46 +392,46 @@ dir = [0.122788, -0.696364, -0.707107]  # elev -45, az 280
 look_at = [0.0, 0.0, 0.0]
 vfov = 48.0
 
-# coming back up through the plane on the near side
+# Hiten 2026-11-27: no flip back to the start angle ("looks kind of wack and rushed"):
+# stay underneath, upside down, and zoom out slowly to the end, drifting a little round
 [[camera]]
 t = 107.0
-r = 220.0
-dir = [0.564863, -0.806707, -0.173648]  # elev -10, az 305
+r = 170.0
+dir = [0.307831, -0.533178, -0.788011]  # elev -52, az 300
 look_at = [0.0, 0.0, 0.0]
-vfov = 47.0
+vfov = 46.0
 
-# back at the start angle (elev 32, az -45 = 315, as at 78 s): one full loop round the hole
-# (Hiten 2026-11-24: "go back to a similar ending angle to the beginning angle")
 [[camera]]
-t = 110.0
-r = 380.0
-dir = [0.599661, -0.599661, 0.529919]  # elev 32, az 315
+t = 111.0
+r = 450.0
+dir = [0.405580, -0.405580, -0.819152]  # elev -55, az 315
 look_at = [0.0, 0.0, 0.0]
-vfov = 45.0
+vfov = 43.0
 
-# pull back for the fade, still drifting round (no stop)
+# the pull-back for the fade, still from below
 [[camera]]
 t = 115.0
 r = 1100.0
-dir = [0.751363, -0.350366, 0.559193]  # elev 34, az 335
+dir = [0.471671, -0.272320, -0.838671]  # elev -57, az 330
 look_at = [0.0, 0.0, 0.0]
 vfov = 40.0
 
-# up vector free over the poles; handed back to world up over 100-103 s, so the loop ends
-# with the same horizon it started with (a transported up vector comes back turned)
+# up vector free over the poles to the end of the shot (Hiten 2026-11-27: end upside down;
+# the old hand-back to world up at 110 s rolled the frame ~180 deg)
 [camera_roll]
 free_from = 82.0
-free_to = 110.0
+free_to = 115.0
 blend = 3.0
 
 # steady speed round the loop (Hiten 2026-11-24: it "comes to a stop" on the diagonal and over
 # the hole): smooth C2 path, arc-length re-timed, easing in from the approach's speed
-# (to the end: the camera passes the start angle at ~102 s, then eases out over the pull-back)
+# ends under the disc at 103.5 s, easing into the slow drift of the pull-back (which then
+# follows its key times: a re-timed tail would rush the zoom)
 [camera_speed]
 from = 78.0
-to = 115.0
+to = 103.5
 ease_in = 4.0
-ease_out = 5.0
+ease_out = 3.0
 
 [[time]]
 t = 0.0

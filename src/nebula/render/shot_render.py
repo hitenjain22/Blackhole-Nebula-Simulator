@@ -172,19 +172,29 @@ def backdrop_config(stars: dict) -> BackdropConfig | None:
     if stars["backdrop"] == "none":
         return None
     az, el = (float(v) for v in stars["backdrop_centre"])
+    tr = [tuple(float(v) for v in p) for p in stars["backdrop_trail"]]
     return BackdropConfig(centre_az_deg=az, centre_elev_deg=el,
                           size_deg=float(stars["backdrop_size"]),
+                          aspect=float(stars["backdrop_aspect"]),
+                          angle_deg=float(stars["backdrop_angle"]),
+                          trail_from=tr[0] if tr else None, trail_to=tr[1] if tr else None,
+                          trail_width_deg=float(stars["backdrop_trail_width"]),
                           teal=float(stars["backdrop_teal"]),
                           dust=float(stars["backdrop_dust"]),
                           saturation=float(stars["backdrop_saturation"]),
-                          seed=int(stars["backdrop_seed"]))  # fmt: skip
+                          seed=int(stars["backdrop_seed"]), knot=float(stars["backdrop_knot"]),
+                          knot_width_deg=float(stars["backdrop_knot_width"]),
+                          knot_white=float(stars["backdrop_knot_white"]))  # fmt: skip
+
+
+LOOK_FADE_SETTINGS = ("haze_cut", "near_fade")  # [nebula] keys for the model (march.look_fade)
 
 
 def line_look_knobs(nb: dict) -> dict:
     """march.LineLook keyword settings from merged [nebula] settings (the display-step ones
     left out; integer switches as int)."""
     knobs = {k: float(v) for k, v in nb.items()
-             if k not in DISPLAY_SETTINGS and k != "tag_scale"}  # fmt: skip
+             if k not in DISPLAY_SETTINGS + LOOK_FADE_SETTINGS and k != "tag_scale"}  # fmt: skip
     knobs["variety_octaves"] = int(nb["variety_octaves"])
     knobs["recipe"] = int(nb["recipe"])
     knobs["tags"] = int(nb["tags"])
@@ -460,6 +470,11 @@ class ShotRenderer:
         if self.shot.nebula_keys and getattr(model, "lines", None) is not None:
             lines = dataclasses.replace(model.lines, **line_look_knobs(self._nebula(i)))
             model = dataclasses.replace(model, lines=lines)
+        if self.colour and self.shot.nebula is not None:  # look cheats (march.look_fade)
+            nb = self._nebula(i)
+            cam = tuple(float(v) for v in self.plan.position[i])
+            model = dataclasses.replace(model, haze_cut=float(nb["haze_cut"]),
+                                        near_fade=float(nb["near_fade"]), cam_pos=cam)  # fmt: skip
         if self.colour:  # the round 8 surface disc of this frame's time ([disc] mode)
             disc = self.surface_disc(float(self.plan.sim_t[i]))
             if disc is not None:

@@ -24,8 +24,18 @@ def _near_centre(cfg, n, seed=1):
 
 def test_fast_matches_reference():
     """Rule 2: the Numba march equals the NumPy reference (same arithmetic, so to rounding)."""
-    for cfg in (B.BackdropConfig(), B.BackdropConfig(teal=0.4, dust=2.0, saturation=1.0, seed=3)):
+    wake = B.BackdropConfig(centre_az_deg=15.0, centre_elev_deg=-8.0, size_deg=30.0, aspect=0.5,
+                            angle_deg=10.0, trail_from=(38.0, -13.0), trail_to=(85.0, -24.0),
+                            trail_width_deg=3.5, knot=2.0, knot_width_deg=5.0)  # fmt: skip
+    for cfg in (B.BackdropConfig(), B.BackdropConfig(teal=0.4, dust=2.0, saturation=1.0, seed=3),
+                wake):  # fmt: skip
         d = _near_centre(cfg, 300)
+        if cfg.trail_from is not None:  # and directions round the wake's path
+            rng = np.random.default_rng(2)
+            a, b = B._sky(*cfg.trail_from), B._sky(*cfg.trail_to)
+            t = rng.uniform(-0.3, 1.3, 300)[:, None]
+            w = a * (1 - t) + b * t + rng.normal(scale=0.06, size=(300, 3))
+            d = np.concatenate([d, w / np.linalg.norm(w, axis=1)[:, None]])
         ref, fast = B.radiance_reference(d, cfg), B.radiance_fast(d, cfg)
         check(f"backdrop fast vs reference (rel max), seed {cfg.seed}", 0.0,
               float(np.abs(fast - ref).max() / np.abs(ref).max()), atol=1e-12)  # fmt: skip
@@ -74,17 +84,23 @@ def test_sky_level_is_linear(tmp_path, monkeypatch):
     s2 = build_cube_map(StarFieldConfig(**base, backdrop=B.BackdropConfig(),
                                         backdrop_brightness=2.0))  # fmt: skip
     f0, f1, f2 = (s.faces.astype(float) * s.scale for s in (sky0, s1, s2))
-    check("backdrop x2 adds twice the light (rel)", 0.0,
-          float(np.abs((f2 - f0) - 2 * (f1 - f0)).max() / np.abs(f1 - f0).max()),
-          atol=2e-3)  # fmt: skip (float32 storage of the cube)
+    check(
+        "backdrop x2 adds twice the light (rel)",
+        0.0,
+        float(np.abs((f2 - f0) - 2 * (f1 - f0)).max() / np.abs(f1 - f0).max()),
+        atol=2e-3,
+    )  # fmt: skip (float32 storage of the cube)
     check("no backdrop: sky unchanged by default", None, StarFieldConfig().backdrop)
 
 
 def test_shot_settings_checked(tmp_path):
+    import re
+
     from nebula.render.director import Shot, ShotError
     from nebula.render.shot_render import backdrop_config
 
     src = open("configs/shots/full_story_loop.toml").read()
+    src = re.sub(r"(?m)^backdrop.* = .*\n", "", src)  # the shot may set a backdrop already
     for bad, msg in (('backdrop = "fog"', "backdrop must"), ("backdrop_saturation = 2.0", "0-1"),
                      ("backdrop_centre = [0.0, 120.0]", "elevation"),
                      ("backdrop_size = 0.0", "positive")):  # fmt: skip
@@ -99,3 +115,41 @@ def test_shot_settings_checked(tmp_path):
     cfg = backdrop_config({**STAR_SETTINGS, **s.stars})
     check("[stars] backdrop = nebula gives a BackdropConfig", True, cfg is not None)
     check("default: no backdrop", None, backdrop_config(dict(STAR_SETTINGS)))
+
+
+def test_wake_lights_its_path():
+    """The wake is lit along its path (s = 0.3) and dark beyond its end, off the body."""
+    cfg = B.BackdropConfig(centre_az_deg=15.0, centre_elev_deg=-8.0, size_deg=20.0,
+                           trail_from=(38.0, -13.0), trail_to=(85.0, -24.0))  # fmt: skip
+    plain = B.BackdropConfig(centre_az_deg=15.0, centre_elev_deg=-8.0, size_deg=20.0)
+    a, b = B._sky(38.0, -13.0), B._sky(85.0, -24.0)
+    n = np.cross(a, b)
+    n /= np.linalg.norm(n)
+    arc = np.arctan2(np.linalg.norm(np.cross(a, b)), a @ b)
+
+    def along(s):  # the point a fraction s along the great circle
+        return a * np.cos(s * arc) + np.cross(n, a) * np.sin(s * arc)
+
+    on = np.array([along(0.3)])
+    beyond = np.array([along(1.4)])
+    lum = lambda c, d: float(B.radiance_fast(d, c)[0] @ B.LUMA)  # noqa: E731
+    check(
+        "wake: lit on its path (vs no wake)", True, lum(cfg, on) > 10 * max(lum(plain, on), 1e-30)
+    )
+    check("wake: dark beyond its end", 0.0, lum(cfg, beyond), atol=1e-12)
+
+
+def test_knot_glows_where_the_wake_starts():
+    """The knot lights the wake's start (trail_from) far more than without it, in a whiter
+    colour (knot_white), and does nothing with knot = 0 (the default)."""
+    kw = dict(centre_az_deg=15.0, centre_elev_deg=-8.0, size_deg=20.0, trail_from=(38.0, -13.0),
+              trail_to=(85.0, -24.0))  # fmt: skip
+    plain, knot = B.BackdropConfig(**kw), B.BackdropConfig(**kw, knot=2.0, knot_white=0.8)
+    d = np.array([B._sky(38.0, -13.0)])
+    a, b = B.radiance_fast(d, plain)[0], B.radiance_fast(d, knot)[0]
+    check("knot: lit at the wake's start (x3 vs none)", True, bool(b @ B.LUMA > 3 * (a @ B.LUMA)))
+    sat = lambda c: float((c.max() - c.min()) / c.max())  # noqa: E731
+    check("knot: whiter than the cloud there", True, sat(b) < sat(a) if a.max() > 0 else True)
+    far = np.array([B._sky(-150.0, 40.0)])
+    check("knot: nothing far away", 0.0, float(np.abs(B.radiance_fast(far, knot)).max()),
+          atol=0.0)  # fmt: skip

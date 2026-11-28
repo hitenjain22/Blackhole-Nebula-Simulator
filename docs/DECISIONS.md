@@ -816,3 +816,33 @@ Hiten on rounds 4-5: the colours themselves are "stunning, kind of what I imagin
 - Settings in [stars]: backdrop = "nebula", backdrop_brightness (vs the band), backdrop_centre
   [az, elev] (default [85, -20]: behind the hole in the opening view), backdrop_size (sigma,
   45 deg), backdrop_teal, backdrop_dust, backdrop_saturation (0.7), backdrop_seed.
+
+## 2026-11-27 Round 10: end upside down; one-piece disc; haze and camera fades
+- Hiten: "for the ending, just leave it upside down and zooming out" (the climb back to the
+  start angle and the roll back to world up at 110 s looked "wack and rushed"). New ending: the
+  camera stays under the disc (elev -45 -> -57) and pulls back 70 -> 1100 while drifting ~2
+  deg/s; [camera_roll] free to the end (no hand-over); the steady-speed window ends at 103.5 s
+  (a re-timed tail would rush the zoom). The test "loop comes back to the start angle" is
+  replaced (Hiten's request reversed it) by "stays under the disc from 103.5 s" and "no roll
+  back at the end".
+- Hiten: disc, gap, ring -> "make sure that its all one thing, not too close to the hole, but
+  not far". The gap was round 9b's taper [22, 32] (so the side-on crossing at r 38 missed the
+  disc). The disc goes back to the default taper [35, 50] (meets the ring), and a new look
+  cheat fades gas and surface disc near the camera ([nebula] near_fade), so the crossing
+  through the disc shows no slab. Inner edge: ISCO vs r_in 10, Hiten picks (r10_strip).
+- Hiten: "a tad bit less hazy". The haze is the thin gas (rho 1e-10 to 1e-7, r > 100) that
+  flares round the ring: faint per step, but a camera near the plane looks through much of it.
+  Look cheat [nebula] haze_cut: gas thinner than it fades out (gone below a tenth). Both cheats
+  scale the step's path (glow and absorption alike): march.look_fade, GPU copy in
+  gas_march.wgsl, tests/render/test_look_fade.py. Keyable, 0 = off.
+- Outcome (Hiten, r10 / r10b stills, 15:20): the disc joins the ring (taper [35, 50], near_fade
+  25) with its **inner edge at r 10** (he picked it on all three frames: the dark gap round the
+  shadow reads well and the hole is less milky). **No haze cut**: haze_cut 1e-9..3e-6 tried;
+  1e-6 and up clear the veil but take the pink/teal glow with it, and he preferred the r_in 10
+  look as is. haze_cut stays as an option (off).
+- Backdrop (bd3 -> bd4): brightness 5; then "bigger" and "match the gas cloud ... colour and glow
+  from when it is coming out of it": the cloud grows (size 42, centre az 20 elev -5, aspect
+  0.55) and gets a **knot**, a whiter glow just behind the blob's start (backdrop_knot 2, width
+  2.5 deg, knot_white 0.6; emission only), where the wake now starts (az 45, elev -14.5): the
+  white blob looks like it bursts out of a bright patch of the pink cloud. Painted, labelled
+  cheat as before.

@@ -140,14 +140,21 @@ STAR_SETTINGS = {"mode": "cube", "n_stars": 100_000, "brightness": 1.0, "gamma":
                  "band_palette": "warm", "backdrop": "none", "backdrop_brightness": 2.0,
                  "backdrop_centre": [85.0, -20.0], "backdrop_size": 45.0,
                  "backdrop_teal": 0.0, "backdrop_dust": 1.0, "backdrop_saturation": 0.7,
-                 "backdrop_seed": 11}  # fmt: skip
+                 "backdrop_seed": 11, "backdrop_aspect": 0.6, "backdrop_angle": 0.0,
+                 "backdrop_trail": [], "backdrop_trail_width": 3.0, "backdrop_knot": 0.0,
+                 "backdrop_knot_width": 4.0, "backdrop_knot_white": 0.6}  # fmt: skip
 # band_style "classic" (milestone) or "galaxy" (bulge, dust lanes, star clouds, faint colours;
 # starfield.galaxy_band); band_colour: scales the galaxy band's faint colours (0 = grey)
 # backdrop "nebula" (Hiten 2026-11-27): the painted backdrop nebula baked into the sky
 # (render/backdrop.py; labelled cheat); backdrop_brightness: its level relative to the band;
 # backdrop_centre [azimuth, elevation] degrees; backdrop_size: Gaussian sigma (degrees);
 # backdrop_teal: more (+) / less (-) oxygen glow; backdrop_dust: dark lanes; backdrop_saturation
-# 0-1: colour strength; backdrop_seed: the pattern
+# 0-1: colour strength; backdrop_seed: the pattern; backdrop_aspect (short / long axis) and
+# backdrop_angle (deg): the one connected cloud's shape; backdrop_trail [[az, elev], [az, elev]]
+# (or []): a streaky wake from the cloud along that path on the sky (the infalling gas's path in
+# the opening, so it looks torn out of the cloud), backdrop_trail_width (deg)
+# backdrop_knot (0 = none), _knot_width (deg), _knot_white (0-1): a glow where the wake leaves
+# the cloud, pulled toward white to match the infalling gas there (Hiten 2026-11-27)
 
 
 # [gas] look settings (render/gas_look.py; DECISIONS 2026-11-19): h_scale (smoothing length
@@ -186,7 +193,11 @@ NEBULA_SETTINGS = {"gain": 1.0, "continuum_mix": 0.0, "x_h": 1.0, "x_o3": 0.03, 
                    "teal_share": 0.2, "n2_lo": 0.1, "n2_hi": 0.5, "s2_per_n2": 0.5,
                    "he1_ratio": 0.1, "scatter": 0.0, "n_ref": 0.0, "albedo": 0.0,
                    "av_max": 1.0, "drama": 0.0, "blue": 0.0, "tags": 0,
-                   "tag_scale": 60.0}  # fmt: skip
+                   "tag_scale": 60.0, "haze_cut": 0.0, "near_fade": 0.0}  # fmt: skip
+# haze_cut [code density], near_fade [code length]: look cheats (march.look_fade; DECISIONS
+# 2026-11-27, Hiten "a tad bit less hazy"): gas thinner than haze_cut fades out (gone below a
+# tenth of it); gas and the surface disc fade out near the camera (gone within 0.4 near_fade,
+# full beyond near_fade); 0 = off. Keyable.
 # tags 1 (N4, recipe 1): the teal weight is a colour tag carried with the gas, from smooth
 # noise (patches ~tag_scale code lengths) at each particle's position in the story's first
 # snapshot (ShotRenderer.particle_tags); 0 = the fixed pattern in space
@@ -222,6 +233,8 @@ def check_nebula(nb: dict) -> None:
             raise ShotError(f"[nebula]: {key} must be 0-1")
     if min(float(nb[k]) for k in ("gain", "n_cap", "t_fade", "fade_power")) <= 0:
         raise ShotError("[nebula]: gain, n_cap, t_fade and fade_power must be positive")
+    if min(float(nb["haze_cut"]), float(nb["near_fade"])) < 0:
+        raise ShotError("[nebula]: haze_cut and near_fade must be >= 0 (0 = off)")
     if float(nb["saturation"]) < 0:
         raise ShotError("[nebula]: saturation must be >= 0")
     if float(nb["dust"]) < 0:
@@ -513,6 +526,14 @@ class Shot:
                 raise ShotError("[stars]: backdrop_brightness and backdrop_size must be positive")
             if float(st["backdrop_dust"]) < 0 or not 0 <= float(st["backdrop_saturation"]) <= 1:
                 raise ShotError("[stars]: backdrop_dust >= 0 and backdrop_saturation 0-1 needed")
+            if not 0 < float(st["backdrop_aspect"]) <= 1 or float(st["backdrop_trail_width"]) <= 0:
+                raise ShotError("[stars]: backdrop_aspect 0-1 and backdrop_trail_width > 0 needed")
+            tr = st["backdrop_trail"]
+            if len(tr) not in (0, 2) or any(len(p) != 2 for p in tr):
+                raise ShotError("[stars]: backdrop_trail must be [] or [[az, elev], [az, elev]]")
+            if (float(st["backdrop_knot"]) < 0 or float(st["backdrop_knot_width"]) <= 0
+                    or not 0 <= float(st["backdrop_knot_white"]) <= 1):  # fmt: skip
+                raise ShotError("[stars]: backdrop_knot >= 0, _knot_width > 0, _knot_white 0-1")
             if st["mode"] == "points" and self.colour != "true":
                 raise ShotError('[stars]: mode = "points" needs colour = "true"')
             if not 0.0 < float(st["gamma"]) <= 1.0:

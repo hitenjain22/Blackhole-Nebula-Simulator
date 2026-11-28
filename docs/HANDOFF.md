@@ -23,6 +23,60 @@ exact after every step (what runs, what's uncommitted, what's next).
 
 ## 0. RESUME HERE (live status; update after every step)
 
+### 2026-11-27 day (Go Attack-style: Hiten "Lets do it?")
+- Hiten on loop4: likes it. Asks: (1) disc, gap, ring -> **one piece**, "not too close to the
+  hole, but not far"; (2) **a tad less hazy**; (3) **end upside down zooming out** (no flip back);
+  (4) **connected backdrop cloud**, the blob looks torn out of it; later maybe real simulated
+  gas round the blob blended into the painted cloud (noted, not started).
+- Done (uncommitted, suite pending): camera ending (full_story_loop.toml; test changed per
+  DECISIONS 2026-11-27 round 10); march.look_fade haze_cut + near_fade ([nebula], keyable; GPU
+  copy; tests/render/test_look_fade.py); look_variants.py fix past 108 s; backdrop rebuilt as one
+  connected body + wake (BackdropConfig aspect/angle/trail; [stars] backdrop_aspect, _angle,
+  _trail, _trail_width; CPU previews outputs/checks/backdrop_connected_try1/2.png).
+- Running: r10 stills (scripts/look_round10.sh -> outputs/checks/looks/r10_strip.png: now /
+  joined / joined r_in 10 / haze 1e-9 / 1e-8 / 1e-7 at 88/100/103.5/112 s), then bd3 stills
+  (scripts/look_backdrop2.sh -> bd3_strip.png). Then full suite, commit, report to Hiten.
+- 13:30 r10 verdict: joined (taper 35-50, near_fade 25) = one piece, good; r_in 10 rejected (dark
+  ring round the shadow); haze cuts 1e-9..1e-7 barely help (haze = dense flared ring gas). New
+  ending at 112 s good (upside down, whole disc + stream on black). Queued after bd3:
+  `<scratchpad>/r10b.sh` (haze 1e-6 / 3e-6 at 100 / 103.5 s -> r10b_strip.png).
+- **Hiten agreed: loop5 clip (76-115 s, everything new) runs TONIGHT on the Mac**, link in the
+  morning. Not on the cloud (cost) and not before the haze test.
+- 14:50 bd3 verdict: cloud5 (brightness 5) chosen, set in full_story_loop.toml [stars] with the
+  joined disc (taper 35-50) and [nebula] near_fade 25 (tests that edit the shot text now strip
+  existing lines first). r10b: haze_cut 1e-6 clears the veil well (3e-6 nearly the same); my pick
+  1e-6, NOT yet in the toml. **Hiten 14:55: do NOT run the suite (or commit / start loop5) until
+  he has given all his feedback on the new renders.**
+- ~15:30 Hiten's feedback: (1) bd3 bright cloud best, but make it **bigger/better** and **match
+  the infalling gas's colour and glow where it comes out**; (2)+(3) picks **joined_rin10** (disc
+  r_in 10, the dark gap round the shadow) at 88/100/104 s, **no haze cut** (dislikes the cuts);
+  (4) ending = r10 third column, path unchanged. Done: base toml r_in = 10 (taper 35-50,
+  near_fade 25, haze_cut off); backdrop knot (BackdropConfig knot / knot_width_deg / knot_white,
+  [stars] backdrop_knot*, tests pass); CPU previews outputs/checks/backdrop_bigger_knot_try1/2.png.
+  Running: bd4 stills (scripts/look_backdrop3.sh, big cloud size 42 + knot, b5 vs b3) ->
+  outputs/checks/looks/bd4_strip.png. Then show Hiten; still no suite / commit / loop5 until he
+  says.
+
+### 2026-11-27 night (Go Attack; Hiten asleep, "painted one for right now")
+- loop4 clip relaunched 01:26 after the 108 s exposure crash (shot_clip fix, AI_LOG); frames from
+  ~02:10, done ~07:00 -> outputs/checks/clip_full_story_loop4.mp4.
+- Hiten on r9c: "stills look really good"; wants **less haze** and **gas not so close to the
+  hole**; judge after the loop4 clip.
+- **Painted backdrop nebula** (DECISIONS 2026-11-27; rule-7 change agreed): render/backdrop.py,
+  baked into the sky cube ([stars] backdrop = "nebula"); tests/render/test_backdrop.py (5 pass).
+  CPU previews outputs/checks/backdrop_t*_view.png (t7 = current). Uncommitted until the suite.
+- Chained (nohup `<scratchpad>/after_loop4.sh`): after loop4 -> full suite -> commit -> frozen_r9
+  -> scripts/look_backdrop.sh -> outputs/checks/looks/bd1_strip.png (5/24/88/100 s; none vs
+  brightness 2 vs 5).
+- Morning 07:25: chain all done. loop4 clip OK (under-the-disc pass at ~100-104 s works). Suite
+  484 passed; backdrop COMMITTED 58e88d2. bd1_strip: backdrop lensed nicely but too fine-grained
+  ("camouflage" blobs); brightness 5 reads better than 2. FREQ 5 -> 3 (bigger clouds; CPU
+  preview outputs/checks/backdrop_scale_try.png, top-right) - uncommitted, bd2 stills
+  (brightness 3 vs 5) rendering from frozen_r9 -> outputs/checks/looks/bd2_strip.png.
+- bd2_strip.png done 08:2x: big pink/teal cloud banks, lensed; 3 vs 5 close (5 a bit richer).
+  Full suite running (<scratchpad>/suite_bd2.log); commit FREQ 3 after Hiten's OK. Waiting on Hiten:
+  loop4 verdict, backdrop yes/no + brightness, then haze / gas-distance fixes.
+
 ### 2026-11-26 evening (Go Attack: "fix things, make things look perfect ... fake things")
 - Hiten's answers: loop must go UNDER the disc (flip); likes solid disc but not the ripples;
   surrounding gas "so dark and dulled out" (main problem); crisp better (judge side-on).
