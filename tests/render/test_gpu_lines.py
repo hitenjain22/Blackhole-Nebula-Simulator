@@ -48,7 +48,7 @@ def _model(cd, cam, lines):
                                  log_chroma=lut[1], opacity="thermal", lines=lines)  # fmt: skip
 
 
-def _shell(rho, t_k, r0=12.0, width=4.0, height=2.0, tagged=False):
+def _shell(rho, t_k, r0=12.0, width=4.0, height=2.0, tagged=False, tag_offset=0.0):
     """A ring of gas around r0 with soft (Gaussian) edges, rho exp(-((r - r0)/width)^2 -
     (z/height)^2), at temperature T on circular orbits (Doppler shifts move the lines'
     colours), on a log grid. Soft edges as real gas: a box-edged ring makes rays graze a
@@ -64,12 +64,21 @@ def _shell(rho, t_k, r0=12.0, width=4.0, height=2.0, tagged=False):
     vel = np.zeros((*g.shape, 3))
     vel[..., 0] = -gb * np.sin(ph) * np.ones(g.shape)
     vel[..., 1] = gb * np.cos(ph) * np.ones(g.shape)
-    tag = 0.5 + 0.5 * np.sin(3.0 * ph) * np.ones(g.shape) if tagged else None  # N4 tag
+    tag = (tag_offset + 0.5 + 0.5 * np.sin(3.0 * ph) * np.ones(g.shape)) if tagged else None  # N4
     return texture_from_fields(g, rho_f, np.full(g.shape, t_k), vel, tag)
 
 
 @pytest.mark.parametrize(
-    "case", ["act2_dense_mix", "thin_nebula", "variety", "saturated", "locked", "locked_tags"]
+    "case",
+    [
+        "act2_dense_mix",
+        "thin_nebula",
+        "variety",
+        "saturated",
+        "locked",
+        "locked_tags",
+        "nebula_material",
+    ],
 )
 def test_4_gpu_matches_cpu_with_lines(colour_data, case):
     """N1 test 4 on synthetic rings: the whole picture with lines, X, Y, Z, bolometric GPU vs
@@ -103,6 +112,12 @@ def test_4_gpu_matches_cpu_with_lines(colour_data, case):
         look = _look(colour_data, continuum_mix=1.0, recipe=1, n_sat=1e9, t_fade=3e4,
                      fade_power=3.0, variety=1.2, variety_scale=8.0, variety_octaves=3,
                      dust=0.8, albedo=0.5, scatter=0.2, tags=1)  # fmt: skip
+    elif case == "nebula_material":  # the 3D nebula's glow-only material: dense (thick as gas)
+        # but tagged 2 + tag, so see-through with its lines x neb_gain (DECISIONS 2026-11-29)
+        tex = _shell(2.4e-7, 1.2e4, tagged=True, tag_offset=2.0)
+        look = _look(colour_data, continuum_mix=1.0, recipe=1, n_sat=3e13, t_fade=3e4,
+                     fade_power=3.0, variety=1.2, variety_scale=8.0, variety_octaves=3,
+                     dust=0.8, albedo=0.5, scatter=0.2, tags=1, neb_gain=0.01)  # fmt: skip
     else:  # round 7 locked recipe, every ingredient on (n_ref within the ring)
         tex = _shell(1e-12, 1.5e4)
         look = _look(colour_data, continuum_mix=1.0, recipe=1, n_sat=1e9, t_fade=3e4,
@@ -247,3 +262,32 @@ def test_drama_tint_gpu_matches_cpu(colour_data):
     xy1 = c[sel, :2] / c[sel, :3].sum(1, keepdims=True)
     check("the tint moves the colour (median chromaticity shift > 0.005)", True,
           bool(np.median(np.abs(xy1 - xy0).max(1)) > 0.005))  # fmt: skip
+
+
+def test_nebula_material_is_see_through(colour_data):
+    """CPU (march.RelativisticBlackbody): a ring dense enough to be thick as gas (tag 0-1: 0.3%
+    and 4% of the light gets through at two pixels) tagged as the 3D nebula's material (2 +
+    tag) keeps exactly NEB_TAU_KEEP of its optical depth (ln T ratio), so it is see-through
+    (> 99%) and gives no continuum: all its light is line light, x neb_gain (DECISIONS
+    2026-11-29)."""
+    from nebula.render.bent_rays import render_reference_colour as ref
+    from nebula.render.march import NEB_TAU_KEEP
+
+    cam = Camera(position=(45.0, 0.0, 15.0), vfov_deg=50.0, width=40, height=28)
+    px = [(12, 16), (28, 12)]  # through the ring, clear of the shadow
+    rows, cols = [p[1] for p in px], [p[0] for p in px]
+    look = _look(colour_data, continuum_mix=1.0, recipe=1, n_sat=3e13, tags=1, neb_gain=0.01)
+    m1 = _model(colour_data, cam, look)
+    m2 = _model(colour_data, cam, dataclasses.replace(look, neb_gain=0.02))
+    t_gas = ref(cam, [_shell(3e-8, 1.2e4, tagged=True)], m1, pixels=px)[rows, cols, 4]
+    neb = _shell(3e-8, 1.2e4, tagged=True, tag_offset=2.0)
+    a = ref(cam, [neb], m1, pixels=px)[rows, cols]
+    b = ref(cam, [neb], m2, pixels=px)[rows, cols]
+    print(f"    transmission gas {t_gas}, nebula material {a[:, 4]}")
+    check("nebula material: gas ring thick (< 5% through)", True, bool((t_gas < 0.05).all()))
+    check("nebula material: tau = NEB_TAU_KEEP x the gas's", np.full(2, NEB_TAU_KEEP),
+          np.log(a[:, 4]) / np.log(t_gas), rtol=1e-6)  # fmt: skip
+    check("nebula material: see-through (> 99%)", True, bool((a[:, 4] > 0.99).all()))
+    # glow-only: no continuum, so all its light is line light and doubles with neb_gain
+    check("nebula material: light doubles with neb_gain (no continuum)", 2.0,
+          float(b[:, 3].sum() / a[:, 3].sum()), rtol=1e-9)  # fmt: skip

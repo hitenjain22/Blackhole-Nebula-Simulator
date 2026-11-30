@@ -18,6 +18,7 @@ Stored as rgba16float. Radiances are scaled so the brightest texel is PEAK_VALUE
 overflows at 65,504); the absolute scale is artistic and absorbed by the exposure.
 """
 
+import hashlib
 from dataclasses import dataclass
 
 import numba
@@ -80,6 +81,10 @@ class StarFieldConfig:
     # (band_brightness x the mean star radiance)
     backdrop: BackdropConfig | None = None
     backdrop_brightness: float = 1.0
+    # tilted spin (render/spin_frame.py): frames are rendered in the hole's frame, so the sky is
+    # baked there too: the world direction w is stored at R w (R = world_to_hole, as a tuple of
+    # rows); None = no turn (the sky exactly as before)
+    rotation: tuple | None = None
 
 
 # --------------------------------------------------------------------------- geometry
@@ -507,8 +512,15 @@ def build_cube_map(cfg: StarFieldConfig | None = None) -> CubeMap:
     cfg = cfg or StarFieldConfig()
     size = cfg.face_size
     stars = generate_stars(cfg)
+    rot = None if cfg.rotation is None else np.asarray(cfg.rotation, float)
+
+    def world_dirs(face, n):  # world direction seen at each texel (R^T d: rows d @ R)
+        d = texel_directions(face, n)
+        return d if rot is None else d @ rot
+
     if cfg.cube_stars:
-        faces = _deposit_stars(stars.direction, stars.rgb, size, cfg.star_sigma_texels)
+        sdir = stars.direction if rot is None else stars.direction @ rot.T
+        faces = _deposit_stars(sdir, stars.rgb, size, cfg.star_sigma_texels)
     else:
         faces = np.zeros((6, size, size, 3))
     if cfg.band:
@@ -516,11 +528,12 @@ def build_cube_map(cfg: StarFieldConfig | None = None) -> CubeMap:
         # n_stars is (more stars must not brighten the band; DECISIONS 2026-11-19)
         mean_radiance = stars.flux.sum() / (4 * np.pi) * BAND_REF_STARS / cfg.n_stars
         for face in range(6):
-            faces[face] += band_radiance(texel_directions(face, size), cfg, mean_radiance)
+            faces[face] += band_radiance(world_dirs(face, size), cfg, mean_radiance)
     if cfg.backdrop is not None:
         mean_radiance = stars.flux.sum() / (4 * np.pi) * BAND_REF_STARS / cfg.n_stars
         level = cfg.backdrop_brightness * cfg.band_brightness * mean_radiance
-        faces += level * baked_faces(cfg.backdrop, size, texel_directions, texel_solid_angles)
+        tag = "" if rot is None else "_rot" + hashlib.sha1(rot.tobytes()).hexdigest()[:12]
+        faces += level * baked_faces(cfg.backdrop, size, world_dirs, texel_solid_angles, tag)
     return _finish(faces, stars.flux.sum())
 
 

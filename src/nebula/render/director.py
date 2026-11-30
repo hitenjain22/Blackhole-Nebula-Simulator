@@ -197,7 +197,8 @@ NEBULA_SETTINGS = {"gain": 1.0, "continuum_mix": 0.0, "x_h": 1.0, "x_o3": 0.03, 
                    "teal_share": 0.2, "n2_lo": 0.1, "n2_hi": 0.5, "s2_per_n2": 0.5,
                    "he1_ratio": 0.1, "scatter": 0.0, "n_ref": 0.0, "albedo": 0.0,
                    "av_max": 1.0, "drama": 0.0, "blue": 0.0, "tags": 0,
-                   "tag_scale": 60.0, "haze_cut": 0.0, "near_fade": 0.0}  # fmt: skip
+                   "tag_scale": 60.0, "haze_cut": 0.0, "near_fade": 0.0,
+                   "neb_gain": 0.0}  # fmt: skip
 # haze_cut [code density], near_fade [code length]: look cheats (march.look_fade; DECISIONS
 # 2026-11-27, Hiten "a tad bit less hazy"): gas thinner than haze_cut fades out (gone below a
 # tenth of it); gas and the surface disc fade out near the camera (gone within 0.4 near_fade,
@@ -411,10 +412,15 @@ class Shot:
     gas: dict | None = None  # [gas]: drawing look (GAS_SETTINGS)
     disc: dict | None = None  # [disc]: render-time inner disc (DISC_SETTINGS); None = off
     spin: float = 0.0  # hole spin a (Phase 11): Kerr light rays (render_gas spin=) and disc edge
+    # spin axis tilt from +z and azimuth from +x, degrees (render/spin_frame.py; the Phantom
+    # run's nebula_spin_tilt / nebula_spin_phi; DECISIONS 2026-11-29)
+    spin_tilt: float = 0.0
+    spin_phi: float = 0.0
     nebula: dict | None = None  # [nebula]: emission-line colours and look knobs (NEBULA_SETTINGS)
     camera_roll: dict | None = None  # [camera_roll]: free up-vector window (camera_path.py)
     camera_speed: dict | None = None  # [camera_speed]: steady-speed window (camera_path.py)
     nebula_keys: list | None = None  # [[nebula_keys]]: colour settings over the video
+    nebula3d: dict | None = None  # [nebula3d]: the real 3D nebula arm (render/nebula3d.py)
 
     def disc_r_in(self) -> float:
         """The inner disc's inner edge: [disc] r_in, or the ISCO of the shot's spin."""
@@ -468,10 +474,13 @@ class Shot:
             gas=d.get("gas"),
             disc=d.get("disc"),
             spin=float(d.get("spin", 0.0)),
+            spin_tilt=float(d.get("spin_tilt", 0.0)),
+            spin_phi=float(d.get("spin_phi", 0.0)),
             nebula=d.get("nebula"),
             camera_roll=d.get("camera_roll"),
             camera_speed=d.get("camera_speed"),
             nebula_keys=d.get("nebula_keys"),
+            nebula3d=d.get("nebula3d"),
         )  # fmt: skip
         shot.validate()
         return shot
@@ -608,6 +617,8 @@ class Shot:
                 raise ShotError("[camera_speed]: need ease_in, ease_out >= 0 within the window")
         if not 0.0 <= self.spin < 1.0:
             raise ShotError(f"spin = {self.spin}: use 0 <= spin < 1")
+        if not 0.0 <= self.spin_tilt <= 180.0:
+            raise ShotError(f"spin_tilt = {self.spin_tilt}: use 0-180 degrees")
         if self.disc is not None:
             bad = set(self.disc) - set(DISC_SETTINGS)
             if bad:

@@ -1,7 +1,7 @@
 """Conservation ledger (CLAUDE.md rule 9) for a Phantom run with our patch, computed with our
 own physics (physics/gravity.py), as sim/coupled.ledger does for our code:
 
-    E = sum_all m (H(x, p) + u) + E_rad,    L = sum_all m (x cross p)
+    E = sum_all m (H(x, p) + u) + E_rad - W_spin,    L = sum_all m (x cross p) - L_spin
 
 "all" includes the swallowed (r < r_acc) and escaped (r > rkill) particles: Phantom keeps them
 in its dumps, frozen at removal, with h < 0, so their sum is the energy and angular momentum
@@ -16,7 +16,6 @@ Writes RUN_DIR/ledger.csv and prints a summary.
 """
 
 import csv
-
 import sys
 from pathlib import Path
 
@@ -48,6 +47,11 @@ def totals(s, newton: bool):
     u = s["u"].values.astype(float)
     dead = s["h"].values <= 0
     erad = float(s.params.get("nb_erad", 0.0))
+    # spin in the gas (patch nebula_spin_*; DECISIONS 2026-11-29): the spin forces' running
+    # work and torque impulse (0 without spin); E - W_spin and L - L_spin are the conserved sums
+    wspin = float(s.params.get("nb_wspin", 0.0))
+    lspin = np.array([float(s.params.get(f"nb_lspin{c}", 0.0)) for c in "xyz"])
+    ltot = m * np.sum(lvec, axis=0) - lspin
     return {
         "t_day": float(s.params["time"]) / DAY,
         "n_alive": int((~dead).sum()),
@@ -55,10 +59,12 @@ def totals(s, newton: bool):
         "e_present": m * float(np.sum((h + u)[~dead])),
         "e_removed": m * float(np.sum((h + u)[dead])),
         "e_rad": erad,
-        "energy": m * float(np.sum(h + u)) + erad,
+        "w_spin": wspin,
+        "energy": m * float(np.sum(h + u)) + erad - wspin,
         "abs_h": m * float(np.sum(np.abs(h))),
-        "lz": m * float(np.sum(lvec[:, 2])),
-        "l_abs": m * float(np.linalg.norm(np.sum(lvec, axis=0))),
+        "lz": float(ltot[2]),
+        "l_abs": float(np.linalg.norm(ltot)),
+        "l_spin_z": float(lspin[2]),
     }
 
 
@@ -81,7 +87,9 @@ def main():
             r["dE_rel"] = (r["energy"] - e0) / a0
             r["dL_rel"] = (r["l_abs"] - l0) / l0
             w.writerow(r)
-    print(f"{'day':>7s} {'alive':>7s} {'removed':>7s} {'E_rad/sum|H|0':>14s} {'dE/sum|H|0':>12s} {'dL/L0':>10s}")
+    print(
+        f"{'day':>7s} {'alive':>7s} {'removed':>7s} {'E_rad/sum|H|0':>14s} {'dE/sum|H|0':>12s} {'dL/L0':>10s}"
+    )
     for r in rows:
         print(f"{r['t_day']:7.1f} {r['n_alive']:7d} {r['n_removed']:7d} {r['e_rad'] / a0:14.4e} "
               f"{r['dE_rel']:12.3e} {r['dL_rel']:10.2e}")  # fmt: skip

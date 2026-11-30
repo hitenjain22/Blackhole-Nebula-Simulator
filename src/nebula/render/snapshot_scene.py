@@ -16,6 +16,7 @@ from nebula.render.gasgrid import (
     LogSphericalGrid,
     deposit_box,
     deposit_log_split,
+    merge_grids,
 )
 from nebula.render.march import BLEND_CELLS, T_REF, Texture, texture_from_gasgrid
 
@@ -64,11 +65,12 @@ def inside_boxes(x, h, boxes) -> np.ndarray:
     return deep
 
 
-def textures_from_particles(x, h, m, t, v, grid=None, boxes=(), bricks=None) -> list:
+def textures_from_particles(x, h, m, t, v, grid=None, boxes=(), bricks=None,
+                            box_extra=None) -> list:  # fmt: skip
     """[log-grid texture, box textures...] from particle arrays (code units; t in K); with
-    ``bricks`` (a bricks.BrickLattice; not together with boxes) [log-grid texture, brick
-    texture]: the fine particles (bricks.fine_particles) go to the bricks only, the rest to the
-    log grid only, so each particle is deposited exactly once. The log grid uses
+    ``bricks`` (a bricks.BrickLattice) [log-grid texture, box textures..., brick texture]:
+    the fine particles (bricks.fine_particles) go to the bricks only, the rest to the log grid
+    only, so each particle is deposited exactly once. The log grid uses
     gasgrid.deposit_log_split (very wide particles via a coarser grid: ~4x faster late frames,
     density within ~1%, ledger exact; optimization review 2026-11-23).
 
@@ -76,22 +78,29 @@ def textures_from_particles(x, h, m, t, v, grid=None, boxes=(), bricks=None) -> 
     be spread over its cells, which far from the hole are hundreds of units wide, so a cloud at
     r = 5,000 became a glowing fog around the box (and the camera) in the first approach
     preview, with the box showing as a bright square. Inside the box nothing changes (the box
-    alone is sampled there); outside, those particles have no mass."""
+    alone is sampled there); outside, those particles have no mass. ``box_extra``: per box, a
+    cached GasGrid on that box merged into it (gasgrid.merge_grids) or None."""
     grid = grid or LogSphericalGrid()
     m = np.broadcast_to(np.asarray(m, float), (len(h),)).copy()
+    keep = ~inside_boxes(x, h, boxes) if boxes else np.ones(len(h), bool)
+    extra = list(box_extra) if box_extra is not None else [None] * len(boxes)
+    box_texs = []
+    for b, ex in zip(boxes, extra, strict=True):
+        g = deposit_box(x, h, m, t, v, CartesianBox(**b))
+        if ex is not None:  # a cached static deposit on the same box (the 3D nebula)
+            g = merge_grids(ex, g)
+        box_texs.append(texture_from_gasgrid(g))
     if bricks is not None:
-        if boxes:
-            raise ValueError("a scene uses detail boxes or bricks, not both")
-        fine = fine_particles(x, h, bricks, grid)
-        rest = ~fine
+        # with boxes too (the 3D nebula's box, DECISIONS 2026-11-29): particles deep inside a
+        # box go to the box only, the rest as before (fine ones to the bricks, others to the
+        # log grid), so each particle is still deposited once outside the boxes
+        fine = fine_particles(x, h, bricks, grid) & keep
+        rest = ~fine & keep
         log = deposit_log_split(x[rest], h[rest], m[rest], t[rest], v[rest], grid)
         # velocities only when there are any (Phase 9 colour); zeros skip the extra passes
         vf = v[fine] if np.any(v) else None
         bg = deposit_bricks(x[fine], h[fine], m[fine], t[fine], bricks, v=vf)
-        return [texture_from_gasgrid(log), texture_from_bricks(bg, T_REF)]
-    keep = ~inside_boxes(x, h, boxes) if boxes else np.ones(len(h), bool)
+        return [texture_from_gasgrid(log), *box_texs, texture_from_bricks(bg, T_REF)]
     texs = [texture_from_gasgrid(deposit_log_split(x[keep], h[keep], m[keep], t[keep], v[keep],
                                                    grid))]  # fmt: skip
-    for b in boxes:
-        texs.append(texture_from_gasgrid(deposit_box(x, h, m, t, v, CartesianBox(**b))))
-    return texs
+    return texs + box_texs

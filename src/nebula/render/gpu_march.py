@@ -440,7 +440,7 @@ def line_params_bytes(lines, gas_units=None) -> bytes:
         [3.0 * lines.variety, lines.n2_lo, lines.n2_hi, lines.s2_per_n2],
         [lines.he1_ratio, lines.scatter, n_ref, lines.albedo],
         [lines.av_max, lines.drama, q_o3, q_n2],
-        [f_s2, 1.0 if lines.tags else 0.0, 0.0, 0.0],
+        [f_s2, 1.0 if lines.tags else 0.0, lines.neb_gain, 0.0],
         [*D65_XYZ, 0.0],
     ]
     return np.asarray(rows, np.float32).tobytes()

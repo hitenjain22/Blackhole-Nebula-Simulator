@@ -23,6 +23,18 @@ exact after every step (what runs, what's uncommitted, what's next).
 
 ## 0. RESUME HERE (live status; update after every step)
 
+### 2026-11-30 midday (latest)
+- Overnight miss: the half-dt torque check died on a wrong file name, the waiter missed it, R7 did
+  not launch, nebula-sim-2 idle ~11 h (AI_LOG). Rerun: residual halves with dt (ratio 1.98), so the
+  tally is first-order step error, not a bug. Hiten approved the new L-ledger criterion
+  (DECISIONS 2026-11-30). Suite: 537 pass + the changed spin test file passes.
+- Committed and pushed everything (incl. the paused 3D arm code, off by default) so the Claude
+  app can read it. Nebula arm brief for the Claude app: docs/research/nebula_brief/BRIEF.md (+ 2
+  images). Hiten will discuss the arm next; do NOT change the arm without him.
+- Next: git bundle -> VM ~/nebula, run ~/spin_work/setup_r7.sh (R7_spin30_mach2_100k, ~2.5 days,
+  ~$20-25, auto power-off 10 min after the end), confirm dumps appear after 30 min, then check
+  every few hours. Scripts in the session scratchpad spin_work/ (copies on the VM ~/spin_work).
+
 ### 2026-11-27 day (Go Attack-style: Hiten "Lets do it?")
 - Hiten on loop4: likes it. Asks: (1) disc, gap, ring -> **one piece**, "not too close to the
   hole, but not far"; (2) **a tad less hazy**; (3) **end upside down zooming out** (no flip back);
@@ -804,3 +816,12 @@ pending from the Nov 19 roadmap: spin in the gas (11.3), finishing (bloom, gradi
 - 04:55 N4 trials DONE (commit 85155df on VM; ~/runs_ph/N4_trials_10k, manifests): outputs/checks/turbulent_cloud_trials_zoom.png. Mach 2 = ragged edges + filament. Suggest Mach 2 for production (Hiten picks). All VMs TERMINATED.
 - 05:20 physics/spin.py (Lense-Thirring + quadrupole accel, force on p, exact Kerr nodal rate) + tests/physics/test_spin.py (11.3 tests 1-5: 8 pass; r500 1.0001, LT-only 0.99964, r50 0.98789 of Kerr = planning values). Picture outputs/checks/spin_wobble_ring_r50.png (ring r 50 tilt 30: 182.9 deg in 60 days vs exact 182.6). Not yet in sim/ or the Phantom patch (waits for Hiten's A vs B' choice). Suite running.
 - 05:36 commit 13f5072 (suite 516 pass). Night done; all VMs TERMINATED. Waiting on Hiten: (1) watch opening6b, (2) spin option A (~$20-25) vs B' hybrid GR (~$55) vs C look-only, (3) Mach 1 vs 2 for the production cloud.
+- 2026-11-29: Hiten: spin A, Mach 2, backdrop not 3D (no parallax vs the blob), slow the near-hole camera moves. Proposed plan sent; waiting for his backdrop-fix pick.
+- 2026-11-29: step 1 slowdown: render/retime.py + scripts/retime_shot.py + tests/render/test_retime.py (3 pass, uncommitted: suite pending). configs/shots/full_story_slow.toml = full_story_loop x1.5 at 17-41 and 72-107 s (115 -> 144.5 s). Path preview running (scratchpad pp_slow.log) -> outputs/checks/path_full_story_slow.mp4 (old: path_full_story_loop.mp4). Memory updated: heavy jobs on cloud (money OK), light on Mac. Next: spin A into sim + Phantom patch; then the 3D nebula volume (design needed: the far volume overlaps the gas grid at the blob's start).
+- 2026-11-29: Phantom spin patch (option A): extern_gnewton nebula_spin_a/tilt/phi (LT in the v-dependent force, quadrupole in the spatial force; acceleration coupling), nebula_wspin work tally (substepping get_external_force_gas, header nb_wspin), options in externalforces. Patch regenerated (old md5 7367789..., = VM production ~/phantom diff). New build ~/phantom_spin on nebula-sim-2 (production ~/phantom untouched). Checks: phantom/tests/spin_check.sh (Fortran vs physics/spin.py -> tests/data/phantom_spin_sample.npz, tests/sim/test_phantom_spin.py) and ring runs ~/runs_ph/spin_ring_check (ring_ic.py, ring_check.py -> phantom_spin_ring.npz; criteria set before running: node rate within 1% of our physics on the same particles; ledger with W_spin <= 2x the no-spin drift + 1e-7). Running (waiter bvb7wvv7v). Mistake: used pgrep -f inside ssh in a waiter; stopped and replaced.
+- 2026-11-29 Hiten: spin tilt 30 deg. Next: suite + commit (retime, Phantom spin patch + tests); 10k Mach-2 trials tilt 30 vs 0 to check crash timing; production plan (segments: dense dumps every 64 for days ~94-104, beta 230 to day 236, then beta 1); renderer spin-axis tilt.
+- 2026-11-29: Hiten 'Go Attack!': decide with the recommended option, don't wait (production run cost ~$20-25 already stated; heavy work on the cloud).
+- 2026-11-29: Hiten approved the 1.5x slowdown (full_story_slow.toml). Leaving the Mac on overnight.
+- 2026-11-29 tilt trials DONE: crash timing unchanged by the 30 deg tilt. All VMs TERMINATED. Next: arm3d5 stills to Hiten; suite + commit; production run plan + start.
+- 2026-11-30 00:25: Hiten stopped the 3D nebula work for tonight (see DECISIONS). Asked what else can be done overnight.
+- 2026-11-30 ~01:00: added the spin torque tally (nb_lspin, Sherman-Morrison x cross M a) to the patch (md5 ae347ee...), phantom_ledger.py now E - W_spin, L - L_spin. VM: rebuilding ~/phantom_spin + Fortran check + ring check 3 (waiter b9z5ke9k5). Then: copy npz -> tests/data, full suite, commit, bundle, setup_r7.sh (R7_spin30_mach2_100k) on nebula-sim-2.

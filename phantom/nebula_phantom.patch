@@ -1,5 +1,5 @@
 diff --git a/src/main/checksetup.f90 b/src/main/checksetup.f90
-index 5e12b59c7..83e727c6c 100644
+index 5e12b59..83e727c 100644
 --- a/src/main/checksetup.f90
 +++ b/src/main/checksetup.f90
 @@ -1142,9 +1142,9 @@ subroutine check_cooling(xcom,vcom,nerror)
@@ -16,7 +16,7 @@ index 5e12b59c7..83e727c6c 100644
   endif
   !cooling requires adiabatic eos (e.g. ieos=2)
 diff --git a/src/main/cooling.f90 b/src/main/cooling.f90
-index 721a263aa..29742b204 100644
+index 721a263..29742b2 100644
 --- a/src/main/cooling.f90
 +++ b/src/main/cooling.f90
 @@ -35,6 +35,7 @@ module cooling
@@ -60,7 +60,7 @@ index 721a263aa..29742b204 100644
      call cooling_Gammie_PL_explicit(xi,yi,zi,ui,dudt)
   case (9)
 diff --git a/src/main/cooling_gammie.f90 b/src/main/cooling_gammie.f90
-index 041be743d..91c6ffdbe 100644
+index 041be74..91c6ffd 100644
 --- a/src/main/cooling_gammie.f90
 +++ b/src/main/cooling_gammie.f90
 @@ -21,6 +21,11 @@ module cooling_gammie
@@ -126,7 +126,7 @@ index 041be743d..91c6ffdbe 100644
  end subroutine read_options_cooling_gammie
  
 diff --git a/src/main/dens.F90 b/src/main/dens.F90
-index 6435880db..2832e1694 100644
+index 6435880..2832e16 100644
 --- a/src/main/dens.F90
 +++ b/src/main/dens.F90
 @@ -976,6 +976,46 @@ end subroutine get_density_sums
@@ -263,7 +263,7 @@ index 6435880db..2832e1694 100644
            ! check for negative stresses to prevent tensile instability
            if (realviscosity) call get_max_stress(dvdxi,divcurlvi(1),rho1i,stressmax,shearparam,bulkvisc)
 diff --git a/src/main/eos.f90 b/src/main/eos.f90
-index 20c111204..566d7d6d4 100644
+index 20c1112..566d7d6 100644
 --- a/src/main/eos.f90
 +++ b/src/main/eos.f90
 @@ -89,6 +89,9 @@ module eos
@@ -305,20 +305,71 @@ index 20c111204..566d7d6d4 100644
   call read_inopt(Z_in,'Z',db,errcount=nerr,min=0.,max=1.,default=Z_in)
   if (.not.isothermal .and. eos_allows_shock_and_work(ieos)) then
 diff --git a/src/main/extern_gnewton.f90 b/src/main/extern_gnewton.f90
-index 410269d8b..20d7b9a8a 100644
+index 410269d..16d8413 100644
 --- a/src/main/extern_gnewton.f90
 +++ b/src/main/extern_gnewton.f90
-@@ -23,6 +23,9 @@ module extern_gnewton
+@@ -23,6 +23,18 @@ module extern_gnewton
   public  :: get_gnewton_spatial_force, get_gnewton_vdependent_force
   public  :: update_gnewton
   public  :: get_gnewton_energy
 + ! nebula: tolerance of the implicit velocity solve (Phantom's built-in value is 1e-2, which
 + ! stops after one iteration and gives a systematic energy gain at pericentre; DECISIONS)
 + real, public :: nebula_gn_tolv = 1.e-2
++ ! nebula: spin of the hole in the gas dynamics (DECISIONS 2026-11-29, option A; our
++ ! src/nebula/physics/spin.py, phases/phase-11-spin.md 11.3): frame dragging (Lense-Thirring)
++ ! and the spin's mass quadrupole added to the GN acceleration. G = 1 code units.
++ real, public :: nebula_spin_a = 0.       ! dimensionless spin a (0 = off)
++ real, public :: nebula_spin_tilt = 0.    ! spin axis angle from +z (degrees)
++ real, public :: nebula_spin_phi = 0.     ! spin axis azimuth from +x (degrees)
++ real, public :: nebula_wspin = 0.        ! running work done by the spin forces (ledger)
++ real, public :: nebula_lspin(3) = 0.     ! running torque impulse of the spin forces (ledger)
++ public :: nebula_spin_lt, nebula_spin_quad, nebula_spin_dir, nebula_gn_p, nebula_gn_torque
  
   private
  
-@@ -111,10 +114,10 @@ subroutine update_gnewton(vhalfx,vhalfy,vhalfz,fxi,fyi,fzi,fexti,dkdt,xi,yi,zi,m
+@@ -38,7 +50,7 @@ subroutine get_gnewton_spatial_force(xi,yi,zi,mass,fextxi,fextyi,fextzi,phi)
+  real, intent(in)    :: xi,yi,zi,mass
+  real, intent(inout) :: fextxi,fextyi,fextzi
+  real, intent(out)   :: phi
+- real                :: r2,dr,dr3,ccode,rg
++ real                :: r2,dr,dr3,ccode,rg,fq(3)
+ 
+  ccode = get_c_code()
+  rg = (mass)/(ccode)**2
+@@ -52,6 +64,12 @@ subroutine get_gnewton_spatial_force(xi,yi,zi,mass,fextxi,fextyi,fextzi,phi)
+     fextyi = fextyi - mass*yi*dr3*(1.-2.*rg*dr)**2
+     fextzi = fextzi - mass*zi*dr3*(1.-2.*rg*dr)**2
+     phi    = -mass*dr
++    if (nebula_spin_a /= 0.) then  ! nebula: spin quadrupole (physics.spin.quadrupole_accel)
++       call nebula_spin_quad((/xi,yi,zi/),mass,ccode,fq)
++       fextxi = fextxi + fq(1)
++       fextyi = fextyi + fq(2)
++       fextzi = fextzi + fq(3)
++    endif
+ 
+  endif
+ 
+@@ -68,7 +86,7 @@ subroutine get_gnewton_vdependent_force(xyzi,veli,mass,fexti)
+  real, intent(in)  :: mass
+  real, intent(out) :: fexti(3)
+  real              :: r2,dr,dr3,dr5,dr_rel,A,B,ccode,rg
+- real              :: xi,yi,zi,vxi,vyi,vzi
++ real              :: xi,yi,zi,vxi,vyi,vzi,flt(3)
+ 
+  ccode = get_c_code()
+  rg = (mass)/(ccode)**2
+@@ -94,6 +112,10 @@ subroutine get_gnewton_vdependent_force(xyzi,veli,mass,fexti)
+     fexti(1) =  2*rg*dr3*dr_rel*vxi*A - 3*rg*dr5*xi*B
+     fexti(2) =  2*rg*dr3*dr_rel*vyi*A - 3*rg*dr5*yi*B
+     fexti(3) =  2*rg*dr3*dr_rel*vzi*A - 3*rg*dr5*zi*B
++    if (nebula_spin_a /= 0.) then  ! nebula: frame dragging (physics.spin.lense_thirring_accel)
++       call nebula_spin_lt(xyzi,veli,mass,ccode,flt)
++       fexti = fexti + flt
++    endif
+ 
+  endif
+ 
+@@ -111,10 +133,10 @@ subroutine update_gnewton(vhalfx,vhalfy,vhalfz,fxi,fyi,fzi,fexti,dkdt,xi,yi,zi,m
   integer             :: its, itsmax
   integer, parameter  :: maxitsext = 50 ! maximum number of iterations on external force
   character(len=30), parameter :: label = 'update_gnewton'
@@ -331,8 +382,93 @@ index 410269d8b..20d7b9a8a 100644
   itsmax = maxitsext
   its = 0
   converged = .false.
+@@ -207,4 +229,84 @@ subroutine get_gnewton_energy(xyzi,veli,mass,energy,angmomx,angmomy,angmomz)
+ 
+ end subroutine get_gnewton_energy
+ 
++!-----------------------------------------------------------------------
++!+
++!  nebula: unit vector of the spin axis (tilt from +z, azimuth phi from +x)
++!+
++!-----------------------------------------------------------------------
++pure function nebula_spin_dir() result(jhat)
++ real :: jhat(3),th,ph
++ real, parameter :: deg = 3.14159265358979323846/180.
++ th = nebula_spin_tilt*deg
++ ph = nebula_spin_phi*deg
++ jhat = (/sin(th)*cos(ph), sin(th)*sin(ph), cos(th)/)
++end function nebula_spin_dir
++
++!-----------------------------------------------------------------------
++!+
++!  nebula: Lense-Thirring acceleration (mirrors nebula.physics.spin.lense_thirring_accel)
++!    a_LT = (2 / (c^2 r^3)) [3 (J.n)(n x v) - J x v],  J = a M^2 / c j_hat,  n = x / r
++!+
++!-----------------------------------------------------------------------
++subroutine nebula_spin_lt(x,v,mass,ccode,acc)
++ real, intent(in)  :: x(3),v(3),mass,ccode
++ real, intent(out) :: acc(3)
++ real :: jv(3),r,n(3),jn,nxv(3),jxv(3)
++ jv = nebula_spin_a*mass**2/ccode*nebula_spin_dir()
++ r = sqrt(dot_product(x,x))
++ n = x/r
++ jn = dot_product(jv,n)
++ nxv = (/n(2)*v(3)-n(3)*v(2), n(3)*v(1)-n(1)*v(3), n(1)*v(2)-n(2)*v(1)/)
++ jxv = (/jv(2)*v(3)-jv(3)*v(2), jv(3)*v(1)-jv(1)*v(3), jv(1)*v(2)-jv(2)*v(1)/)
++ acc = 2./(ccode**2*r**3)*(3.*jn*nxv - jxv)
++end subroutine nebula_spin_lt
++
++!-----------------------------------------------------------------------
++!+
++!  nebula: spin quadrupole acceleration (mirrors nebula.physics.spin.quadrupole_accel)
++!    a_Q = -(q / 2) [(3 - 15 zeta^2) x / r^5 + 6 zeta j_hat / r^4],
++!    q = a^2 M^3 / c^4,  zeta = j_hat . x / r
++!+
++!-----------------------------------------------------------------------
++subroutine nebula_spin_quad(x,mass,ccode,acc)
++ real, intent(in)  :: x(3),mass,ccode
++ real, intent(out) :: acc(3)
++ real :: jh(3),r,zeta,q
++ jh = nebula_spin_dir()
++ q = nebula_spin_a**2*mass**3/ccode**4
++ r = sqrt(dot_product(x,x))
++ zeta = dot_product(jh,x)/r
++ acc = -0.5*q*((3.-15.*zeta**2)*x/r**5 + 6.*zeta*jh/r**4)
++end subroutine nebula_spin_quad
++
++!-----------------------------------------------------------------------
++!+
++!  nebula: GN canonical momentum per unit mass (mirrors nebula.physics.gravity.gn_p_from_v):
++!    p = f v + g rdot n,  f = r/(r - 2 rg),  g = 2 rg r/(r - 2 rg)^2,  rdot = x.v / r
++!  (G = c = 1 with rg = M: our runs)
++!+
++!-----------------------------------------------------------------------
++function nebula_gn_p(x,v,rg) result(p)
++ real, intent(in) :: x(3),v(3),rg
++ real :: p(3),r,rdot
++ r = sqrt(dot_product(x,x))
++ rdot = dot_product(x,v)/r
++ p = r/(r-2.*rg)*v + 2.*rg*r/(r-2.*rg)**2*rdot*x/r
++end function nebula_gn_p
++
++!-----------------------------------------------------------------------
++!+
++!  nebula: torque of a spin acceleration a on the GN angular momentum x cross p per unit
++!  mass: x cross F with F = M(x) a (the generalised force; M = inverse of A I + C x x^T,
++!  A = (r - 2 rg)/r): by Sherman-Morrison x cross M a = (1/A) x cross a (mirrors
++!  nebula.physics.spin.spin_force_on_p; G = c = 1 with rg = M)
++!+
++!-----------------------------------------------------------------------
++function nebula_gn_torque(x,a,rg) result(tq)
++ real, intent(in) :: x(3),a(3),rg
++ real :: tq(3),r
++ r = sqrt(dot_product(x,x))
++ tq = r/(r-2.*rg)*(/x(2)*a(3)-x(3)*a(2), x(3)*a(1)-x(1)*a(3), x(1)*a(2)-x(2)*a(1)/)
++end function nebula_gn_torque
++
+ end module extern_gnewton
 diff --git a/src/main/externalforces.f90 b/src/main/externalforces.f90
-index ed9092e05..43c3cb198 100644
+index ed9092e..2c186af 100644
 --- a/src/main/externalforces.f90
 +++ b/src/main/externalforces.f90
 @@ -43,6 +43,7 @@ module externalforces
@@ -357,11 +493,11 @@ index ed9092e05..43c3cb198 100644
  !+
  !-----------------------------------------------------------------------
  subroutine write_options_externalforces(iunit,iexternalforce)
-+ use extern_gnewton, only:nebula_gn_tolv
++ use extern_gnewton, only:nebula_gn_tolv,nebula_spin_a,nebula_spin_tilt,nebula_spin_phi
   use infile_utils,         only:write_inopt,get_optstring
   use extern_corotate,      only:write_options_corotate
   use extern_binary,        only:write_options_externbinary
-@@ -630,6 +635,10 @@ subroutine write_options_externalforces(iunit,iexternalforce)
+@@ -630,6 +635,15 @@ subroutine write_options_externalforces(iunit,iexternalforce)
      if (accradius1_hard < tiny(0.)) accradius1_hard = accradius1
      call write_inopt(accradius1,'accradius1','soft accretion radius of central object',iunit)
      call write_inopt(accradius1_hard,'accradius1_hard','hard accretion radius of central object',iunit)
@@ -369,18 +505,23 @@ index ed9092e05..43c3cb198 100644
 +       call write_inopt(orbfac,'orbfac','nebula: dt <= C_force*orbfac*r^1.5 (0=off)',iunit)
 + if (iexternalforce == iext_gnewton) &
 +       call write_inopt(nebula_gn_tolv,'nebula_gn_tolv','nebula: GN velocity-solve tolerance',iunit)
++ if (iexternalforce == iext_gnewton) then
++       call write_inopt(nebula_spin_a,'nebula_spin_a','nebula: hole spin a in the gas dynamics (0=off)',iunit)
++       call write_inopt(nebula_spin_tilt,'nebula_spin_tilt','nebula: spin axis angle from +z (deg)',iunit)
++       call write_inopt(nebula_spin_phi,'nebula_spin_phi','nebula: spin axis azimuth from +x (deg)',iunit)
++    endif
   end select
  
   select case(iexternalforce)
-@@ -715,6 +724,7 @@ end subroutine read_headeropts_extern
+@@ -715,6 +729,7 @@ end subroutine read_headeropts_extern
  !+
  !-----------------------------------------------------------------------
  subroutine read_options_externalforces(db,nerr,iexternalforce)
-+ use extern_gnewton, only:nebula_gn_tolv
++ use extern_gnewton, only:nebula_gn_tolv,nebula_spin_a,nebula_spin_tilt,nebula_spin_phi
   use io,                   only:error,warn
   use extern_corotate,      only:read_options_corotate
   use extern_binary,        only:read_options_externbinary
-@@ -741,6 +751,10 @@ subroutine read_options_externalforces(db,nerr,iexternalforce)
+@@ -741,6 +756,15 @@ subroutine read_options_externalforces(db,nerr,iexternalforce)
      call read_inopt(accradius1,'accradius1',db,errcount=nerr,min=0.,default=accradius1)
      call read_inopt(accradius1_hard,'accradius1_hard',db,errcount=nerr,&
                      min=0.,max=accradius1,default=accradius1_hard)
@@ -388,11 +529,16 @@ index ed9092e05..43c3cb198 100644
 +       call read_inopt(orbfac,'orbfac',db,errcount=nerr,min=0.,default=orbfac)
 +    if (iexternalforce == iext_gnewton) &
 +       call read_inopt(nebula_gn_tolv,'nebula_gn_tolv',db,errcount=nerr,min=0.,default=nebula_gn_tolv)
++    if (iexternalforce == iext_gnewton) then
++       call read_inopt(nebula_spin_a,'nebula_spin_a',db,errcount=nerr,min=-1.,max=1.,default=nebula_spin_a)
++       call read_inopt(nebula_spin_tilt,'nebula_spin_tilt',db,errcount=nerr,min=0.,max=180.,default=nebula_spin_tilt)
++       call read_inopt(nebula_spin_phi,'nebula_spin_phi',db,errcount=nerr,default=nebula_spin_phi)
++    endif
   end select
  
   select case(iexternalforce)
 diff --git a/src/main/force.F90 b/src/main/force.F90
-index 92580da5d..4783a5e04 100644
+index 92580da..4783a5e 100644
 --- a/src/main/force.F90
 +++ b/src/main/force.F90
 @@ -217,6 +217,7 @@ subroutine force(icall,npart,xyzh,vxyzu,fxyzu,divcurlv,divcurlB,Bevol,dBevol,&
@@ -590,7 +736,7 @@ index 92580da5d..4783a5e04 100644
      dtvisc    = min(dtvisc,dtvisci)
      if (mhd_nonideal .and. iamgasi) then
 diff --git a/src/main/options.f90 b/src/main/options.f90
-index 41f59be46..fe95bfad2 100644
+index 41f59be..fe95bfa 100644
 --- a/src/main/options.f90
 +++ b/src/main/options.f90
 @@ -44,6 +44,21 @@ module options
@@ -616,7 +762,7 @@ index 41f59be46..fe95bfad2 100644
   logical, public :: use_dustfrac, use_hybrid, use_porosity
  
 diff --git a/src/main/readwrite_dumps.f90 b/src/main/readwrite_dumps.f90
-index 642a15f38..beac57397 100644
+index 642a15f..beac573 100644
 --- a/src/main/readwrite_dumps.f90
 +++ b/src/main/readwrite_dumps.f90
 @@ -63,6 +63,8 @@ subroutine write_fulldump(t,dumpfile,ntotal,iorder,sphNG)
@@ -645,44 +791,67 @@ index 642a15f38..beac57397 100644
         call write_array(1,divcurlv,divcurlv_label,ndivcurlv,npart,k,ipass,idump,nums,nerr)
         !if (maxdvdx==maxp) call write_array(1,dvdx,dvdx_label,9,npart,k,ipass,idump,nums,ierrs(17))
 diff --git a/src/main/readwrite_dumps_common.f90 b/src/main/readwrite_dumps_common.f90
-index caa35eedd..b5651d294 100644
+index caa35ee..fdafd6f 100644
 --- a/src/main/readwrite_dumps_common.f90
 +++ b/src/main/readwrite_dumps_common.f90
-@@ -261,6 +261,7 @@ end subroutine unfill_header
+@@ -261,6 +261,8 @@ end subroutine unfill_header
  subroutine fill_header(sphNGdump,t,nparttot,npartoftypetot,nblocks,nptmass,hdr,ierr)
   use eos,            only:write_headeropts_eos,polyk2
   use options,        only:tolh,alpha,alphau,alphaB,iexternalforce,ieos
 + use cooling_gammie, only:nebula_erad
++ use extern_gnewton, only:nebula_wspin,nebula_lspin
   use part,           only:massoftype,hfact,Bextx,Bexty,Bextz,ndustsmall,ndustlarge,&
                            idust,grainsize,graindens,ndusttypes
   use checkconserved, only:get_conserv,etot_in,angtot_in,totmom_in,mdust_in,mtot_in
-@@ -337,6 +338,7 @@ subroutine fill_header(sphNGdump,t,nparttot,npartoftypetot,nblocks,nptmass,hdr,i
+@@ -337,6 +339,11 @@ subroutine fill_header(sphNGdump,t,nparttot,npartoftypetot,nblocks,nptmass,hdr,i
   else ! number = 49
      call add_to_rheader(hfact,'hfact',hdr,ierr)
      call add_to_rheader(tolh,'tolh',hdr,ierr)
 +    call add_to_rheader(nebula_erad,'nb_erad',hdr,ierr)  ! nebula: radiated energy
++    call add_to_rheader(nebula_wspin,'nb_wspin',hdr,ierr)  ! nebula: work by the spin forces
++    call add_to_rheader(nebula_lspin(1),'nb_lspinx',hdr,ierr)  ! nebula: spin torque impulse
++    call add_to_rheader(nebula_lspin(2),'nb_lspiny',hdr,ierr)
++    call add_to_rheader(nebula_lspin(3),'nb_lspinz',hdr,ierr)
      call add_to_rheader(C_cour,'C_cour',hdr,ierr)
      call add_to_rheader(C_force,'C_force',hdr,ierr)
      call add_to_rheader(alpha,'alpha',hdr,ierr)
-@@ -400,6 +402,7 @@ subroutine unfill_rheader(hdr,phantomdump,ntypesinfile,nptmass,&
+@@ -400,6 +407,8 @@ subroutine unfill_rheader(hdr,phantomdump,ntypesinfile,nptmass,&
   use dim,            only:maxvxyzu,nElements,use_dust,use_dustgrowth,use_krome,do_nucleation,idumpfile
   use eos,            only:extract_eos_from_hdr, read_headeropts_eos
   use options,        only:ieos,iexternalforce
 + use cooling_gammie, only:nebula_erad
++ use extern_gnewton, only:nebula_wspin,nebula_lspin
   use part,           only:massoftype,Bextx,Bexty,Bextz,mhd,periodic,&
                            maxtypes,grainsize,graindens,ndusttypes
   use checkconserved, only:get_conserv,etot_in,angtot_in,totmom_in,mdust_in,mtot_in
-@@ -435,6 +438,8 @@ subroutine unfill_rheader(hdr,phantomdump,ntypesinfile,nptmass,&
+@@ -419,7 +428,7 @@ subroutine unfill_rheader(hdr,phantomdump,ntypesinfile,nptmass,&
+  integer,      intent(out) :: ierr
+ 
+  integer, parameter :: lu = 173
+- integer            :: ierrs(10),iextern_in_file
++ integer            :: ierrs(11),iextern_in_file
+  real               :: xmini,xmaxi,ymini,ymaxi,zmini,zmaxi,dtmaxi
+  real               :: alphaufile,alphaBfile,C_courfile,C_forcefile,tolhfile
+  logical            :: iexist
+@@ -435,6 +444,16 @@ subroutine unfill_rheader(hdr,phantomdump,ntypesinfile,nptmass,&
   if (phantomdump) then
      call extract('hfact',hfactfile,hdr,ierr)
      call extract('tolh',tolhfile,hdr,ierr)
 +    call extract('nb_erad',nebula_erad,hdr,ierrs(10))  ! nebula (absent in older dumps)
 +    if (ierrs(10) /= 0) nebula_erad = 0.
++    call extract('nb_wspin',nebula_wspin,hdr,ierrs(11))  ! nebula (absent in older dumps)
++    if (ierrs(11) /= 0) nebula_wspin = 0.
++    call extract('nb_lspinx',nebula_lspin(1),hdr,ierrs(11))  ! nebula (absent in older dumps)
++    if (ierrs(11) /= 0) nebula_lspin(1) = 0.
++    call extract('nb_lspiny',nebula_lspin(2),hdr,ierrs(11))
++    if (ierrs(11) /= 0) nebula_lspin(2) = 0.
++    call extract('nb_lspinz',nebula_lspin(3),hdr,ierrs(11))
++    if (ierrs(11) /= 0) nebula_lspin(3) = 0.
      call extract('C_cour',C_courfile,hdr,ierr)
      call extract('C_force',C_forcefile,hdr,ierr)
      call extract('alpha',alphafile,hdr,ierr)
 diff --git a/src/main/readwrite_infile.f90 b/src/main/readwrite_infile.f90
-index 2af4e0126..3eecb256b 100644
+index 2af4e01..3eecb25 100644
 --- a/src/main/readwrite_infile.f90
 +++ b/src/main/readwrite_infile.f90
 @@ -28,6 +28,7 @@ module readwrite_infile
@@ -723,7 +892,7 @@ index 2af4e0126..3eecb256b 100644
   ! parse options internal to other code modules
   call read_options_iocontrol(db,nerr)
 diff --git a/src/main/shock_capturing.f90 b/src/main/shock_capturing.f90
-index 43f171dde..b0dd66fc8 100644
+index 43f171d..b0dd66f 100644
 --- a/src/main/shock_capturing.f90
 +++ b/src/main/shock_capturing.f90
 @@ -34,6 +34,12 @@ module shock_capturing
@@ -761,7 +930,7 @@ index 43f171dde..b0dd66fc8 100644
   if (alphamax < tiny(alphamax)) call warn(label,'alphamax = 0 means no shock viscosity')
   if (alphamax < 1.) call warn(label,'alphamax < 1 is dangerous if there are shocks: don''t publish crap')
 diff --git a/src/main/step_leapfrog.f90 b/src/main/step_leapfrog.f90
-index e695d2871..73f6d3cd4 100644
+index e695d28..73f6d3c 100644
 --- a/src/main/step_leapfrog.f90
 +++ b/src/main/step_leapfrog.f90
 @@ -95,7 +95,7 @@ subroutine step(npart,nactive,t,dtsph,dtextforce,dtnew)
@@ -793,7 +962,7 @@ index e695d2871..73f6d3cd4 100644
         ! make a prediction for v and u to the full step for use in the
         ! force evaluation. These have already been updated to the
 diff --git a/src/main/substepping.F90 b/src/main/substepping.F90
-index bbd23f3d9..da0d8a7a3 100644
+index bbd23f3..d3a5896 100644
 --- a/src/main/substepping.F90
 +++ b/src/main/substepping.F90
 @@ -277,8 +277,9 @@ subroutine substep(npart,ntypes,nptmass,dtsph,dtextforce,time,xyzh,vxyzu,fext, &
@@ -857,3 +1026,49 @@ index bbd23f3d9..da0d8a7a3 100644
  
  end subroutine cooling_abundances_update
  
+@@ -1223,13 +1250,17 @@ end subroutine cooling_abundances_update
+ subroutine get_external_force_gas(xi,yi,zi,hi,vxi,vyi,vzi,timei,i,dtextforcenew,dtf,dkdt, &
+                                  fextx,fexty,fextz,extf_is_velocity_dependent,iexternalforce,rhoi)
+  use timestep,       only:C_force
+- use externalforces, only:externalforce,update_vdependent_extforce
++ use externalforces, only:externalforce,update_vdependent_extforce,iext_gnewton,mass1
++ use extern_gnewton, only:nebula_spin_a,nebula_wspin,nebula_spin_lt,nebula_spin_quad,nebula_gn_p, &
++                           nebula_lspin,nebula_gn_torque
++ use units,          only:get_c_code
++ use part,           only:massoftype,igas
+  real,    intent(in)    :: xi,yi,zi,hi,vxi,vyi,vzi,timei,dkdt,rhoi
+  real,    intent(inout) :: dtextforcenew,dtf,fextx,fexty,fextz
+  integer, intent(in)    :: iexternalforce,i
+  logical, intent(in)    :: extf_is_velocity_dependent
+  real :: fextxi,fextyi,fextzi,poti
+- real :: fextv(3)
++ real :: fextv(3),nb_v1(3),nb_alt(3),nb_aq(3),nb_dw,nb_dl(3)
+ 
+  call externalforce(iexternalforce,xi,yi,zi,hi, &
+                     timei,fextxi,fextyi,fextzi,poti,dtf,ii=i,rhoi=rhoi)
+@@ -1252,6 +1283,25 @@ subroutine get_external_force_gas(xi,yi,zi,hi,vxi,vyi,vzi,timei,i,dtextforcenew,
+     fextx = fextx + fextv(1)
+     fexty = fexty + fextv(2)
+     fextz = fextz + fextv(3)
++    !--nebula: work done by the spin forces (ledger: E - W_spin is conserved). This force acts
++    !  over the closing half kick (dkdt) and the next opening half kick (same weight in the
++    !  leapfrog): dW = m p(x, v1) . a_spin(x, v1) 2 dkdt, v1 = the end-of-step velocity
++    if (nebula_spin_a /= 0. .and. iexternalforce == iext_gnewton) then
++       nb_v1 = (/vxi + dkdt*fextx, vyi + dkdt*fexty, vzi + dkdt*fextz/)
++       call nebula_spin_lt((/xi,yi,zi/),nb_v1,mass1,get_c_code(),nb_alt)
++       call nebula_spin_quad((/xi,yi,zi/),mass1,get_c_code(),nb_aq)
++       nb_dw = massoftype(igas)*dot_product(nebula_gn_p((/xi,yi,zi/),nb_v1,mass1/get_c_code()**2), &
++               nb_alt + nb_aq)*2.*dkdt
++       nb_dl = massoftype(igas)*nebula_gn_torque((/xi,yi,zi/),nb_alt + nb_aq,mass1/get_c_code()**2)*2.*dkdt
++       !$omp atomic
++       nebula_wspin = nebula_wspin + nb_dw
++       !$omp atomic
++       nebula_lspin(1) = nebula_lspin(1) + nb_dl(1)
++       !$omp atomic
++       nebula_lspin(2) = nebula_lspin(2) + nb_dl(2)
++       !$omp atomic
++       nebula_lspin(3) = nebula_lspin(3) + nb_dl(3)
++    endif
+  endif
+ 
+ end subroutine get_external_force_gas

@@ -71,6 +71,7 @@ from nebula.render.point_stars import (
 )
 from nebula.render.ring_samples import ring_subsample_map
 from nebula.render.snapshot_scene import inside_boxes, run_eos_and_mass, textures_from_particles
+from nebula.render.spin_frame import rotate_camera, world_to_hole
 from nebula.render.starfield import (
     StarFieldConfig,
     build_cube_map,
@@ -224,6 +225,8 @@ class ShotRenderer:
             self.model = GreyBlackbody(kappa=shot.kappa)
         self.grid = shot.log_grid()  # same grid settings every frame (8.8: no flicker)
         self.stars = {**STAR_SETTINGS, **(shot.stars or {})}
+        # tilted spin: every frame is rendered in the hole's frame (render/spin_frame.py)
+        self.rot = world_to_hole(shot.spin_tilt, shot.spin_phi) if shot.spin_tilt else None
         self.points = self.stars["mode"] == "points"
         cfg = StarFieldConfig(n_stars=int(self.stars["n_stars"]), cube_stars=not self.points,
                               band_style=str(self.stars["band_style"]),
@@ -231,13 +234,16 @@ class ShotRenderer:
                               band_palette=str(self.stars["band_palette"]),
                               backdrop=backdrop_config(self.stars),
                               backdrop_brightness=float(
-                                  self.stars["backdrop_brightness"]))  # fmt: skip
+                                  self.stars["backdrop_brightness"]),
+                              rotation=None if self.rot is None
+                              else tuple(map(tuple, self.rot)))  # fmt: skip
         self.sky = sky if sky is not None else upload_cube_map(build_cube_map(cfg))
         if self.points:  # pinpoint stars: the same catalogue, drawn through the lens map
             st = generate_stars(cfg)
             f_ref = 10.0 ** (-0.4 * float(self.stars["mag_ref"]))
             flux = (st.flux / f_ref) ** float(self.stars["gamma"])
-            self.star_index = build_star_index(st.direction,
+            sdir = st.direction if self.rot is None else st.direction @ self.rot.T
+            self.star_index = build_star_index(sdir,
                                                placeholder_blackbody_rgb(st.temperature)
                                                * flux[:, None])  # fmt: skip
         self._probing = False  # exposure probes skip the pinpoint stars (gas only)
@@ -248,6 +254,7 @@ class ShotRenderer:
         nb = {**NEBULA_SETTINGS, **(shot.nebula or {})}
         self._tags_on = bool(self.colour and shot.nebula is not None and int(nb["tags"]))
         self.easer = JunctionEaser(shot.sources, timeline, load_snap)  # joins between runs
+        self._neb = None  # the 3D nebula's (box, cached deposit), built on the first frame
         self.base = None
         self.adapt = np.zeros(len(plan.video_t))  # automatic exposure stops (adapt_exposure)
 
@@ -393,9 +400,21 @@ class ShotRenderer:
             if v.shape[1] == 4:  # N4: the disc's particles carry the neutral tag 1/2
                 vd = np.c_[vd, np.full(len(vd), 0.5)]
             v = np.concatenate([v, vd])
+        if self.rot is not None:  # into the hole's frame (spin on +z; render/spin_frame.py)
+            x = x @ self.rot.T
+            v = np.c_[v[:, :3] @ self.rot.T, v[:, 3:]]
+            boxes = [{**b, "centre": tuple(self.rot @ np.asarray(b["centre"], float))}
+                     for b in boxes]  # fmt: skip
+        extra = [None] * len(boxes)
+        neb = self._nebula3d()
+        if neb is not None:  # the 3D nebula arm: its own box, its deposit cached (static)
+            boxes, extra = [*boxes, neb[0]], [*extra, neb[1]]
         texs = textures_from_particles(x, h, mass, temp, v, self.grid, boxes,
-                                       self.shot.brick_lattice(t / CODE_DAY))  # fmt: skip
+                                       self.shot.brick_lattice(t / CODE_DAY),
+                                       box_extra=extra)  # fmt: skip
         cam = self.plan.camera(i, self.width, self.height)
+        if self.rot is not None:
+            cam = rotate_camera(cam, self.rot)
         mode = OUT_COLOUR_PICTURE if self.colour else OUT_PICTURE
         # photon-ring pixels get ring_rays^2 rays (render/ring_samples.py: the ring is thinner
         # than a pixel; 4 rays drew it as a dotted line). Not for the low-res exposure probes.
@@ -419,6 +438,35 @@ class ShotRenderer:
                 pts = splat_stars(node[..., :3], node[..., 3], self.star_index)
             pic = np.concatenate([pic, pts.astype(np.float32)], axis=-1)
         return pic
+
+    def _nebula3d(self):
+        """(box dict, cached GasGrid) of the shot's 3D nebula arm, or None (render/nebula3d.py;
+        DECISIONS 2026-11-29). Built once: particles in the world frame, turned into the hole's
+        frame with everything else, at 10^4 K, at rest, tagged 2 + colour tag (glow-only); the
+        density scale is the cloud's mean starting density: the story's first snapshot's
+        particles over a ball of [nebula3d] cloud_radius (the same for every clip)."""
+        nd = self.shot.nebula3d
+        if not nd or not int(nd.get("on", 1)):
+            return None
+        if self._neb is None:
+            from nebula.render.gasgrid import CartesianBox, deposit_box
+            from nebula.render.nebula3d import box_around, config_from_settings, sample
+
+            cfg, box_n = config_from_settings(nd)
+            first = load_snap(self.timeline.paths[0])
+            m0 = float(np.mean(self._eos_mass(0)[1]))
+            rho0 = m0 * len(first.ids) / (4.0 / 3.0 * np.pi * cfg.cloud_radius**3)
+            p = sample(cfg, cloud_mean_rho=rho0)
+            xn = p.x if self.rot is None else p.x @ self.rot.T
+            # at rest; the tag channel always: 2 + its colour tag marks the glow-only material
+            # (march.LineLook.neb_gain; gas merged into the box counts as neutral 1/2)
+            vn = np.c_[np.zeros((len(xn), 3)), 2.0 + p.tag]
+            box = box_around(xn, p.h, box_n)
+            g = deposit_box(xn, p.h, p.mass, np.full(len(xn), 1e4), vn, CartesianBox(**box))
+            self._neb = (box, g)
+            print(f"  3D nebula: {len(xn)} particles, box {box['size']:.0f} units / {box_n} "
+                  f"cells ({box['size'] / box_n:.1f} per cell)", flush=True)  # fmt: skip
+        return self._neb
 
     def calibrate(self, probes=None):
         """Base exposure: median of the auto exposures of N_PROBES frames over the shot."""
@@ -474,12 +522,18 @@ class ShotRenderer:
             model = dataclasses.replace(model, lines=lines)
         if self.colour and self.shot.nebula is not None:  # look cheats (march.look_fade)
             nb = self._nebula(i)
-            cam = tuple(float(v) for v in self.plan.position[i])
+            pos = np.asarray(self.plan.position[i], float)
+            if self.rot is not None:  # the hole's frame (render/spin_frame.py)
+                pos = self.rot @ pos
+            cam = tuple(float(v) for v in pos)
             model = dataclasses.replace(model, haze_cut=float(nb["haze_cut"]),
                                         near_fade=float(nb["near_fade"]), cam_pos=cam)  # fmt: skip
         if self.colour:  # the round 8 surface disc of this frame's time ([disc] mode)
             disc = self.surface_disc(float(self.plan.sim_t[i]))
             if disc is not None:
+                if self.rot is not None:  # its plane turned into the hole's frame
+                    disc = dataclasses.replace(disc, normal=tuple(self.rot @ np.asarray(
+                        disc.normal, float)))  # fmt: skip
                 model = dataclasses.replace(model, disc=disc)
         return model
 

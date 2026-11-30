@@ -226,6 +226,11 @@ class LineLook:
     albedo: float = 0.0
     av_max: float = 1.0
     drama: float = 0.0
+    # the 3D nebula's glow-only material (render/nebula3d.py; DECISIONS 2026-11-29; labelled
+    # cheat): particles tagged above 1 (2 + their colour tag) keep NEB_TAU_KEEP of their optical
+    # depth (see-through), give no continuum (glow-only: their share is taken off the
+    # blackbody) and their lines are scaled by neb_gain; 0 = off (no tag is read that way)
+    neb_gain: float = 0.0
 
     @property
     def n_reference(self) -> float:
@@ -236,6 +241,7 @@ class LineLook:
         return n
 
 
+NEB_TAU_KEEP = 1.0e-3  # share of its optical depth the 3D nebula's material keeps (LineLook)
 REFLECTION_STAR_K = 2.5e4  # colour of the scattered light (starlight of a hot young cluster)
 # D65 white, Y = 1: the colour dust's re-emitted (albedo) light comes back as (round 7)
 D65_XYZ = np.array([0.3127 / 0.3290, 1.0, (1.0 - 0.3127 - 0.3290) / 0.3290])
@@ -394,6 +400,14 @@ class RelativisticBlackbody:
             alpha = float(grey_absorption(rho, self.kappa))
         doppler = float(gas_frame_path_factor(gb, n_light))
         dtau = alpha * path_static * doppler
+        neb_line = 1.0
+        if self.lines is not None and self.lines.neb_gain > 0.0 and tag is not None:
+            # the 3D nebula's glow-only material (LineLook.neb_gain; gas_march.wgsl twin)
+            fneb = min(max(tag - 1.0, 0.0), 1.0)
+            tag = tag - 2.0 * fneb
+            dtau = dtau * (1.0 - (1.0 - NEB_TAU_KEEP) * fneb)
+            neb_line = 1.0 + (self.lines.neb_gain - 1.0) * fneb
+            src = src * (1.0 - fneb)  # glow-only: no continuum from its share
         if self.lines is not None and dtau > 0.0:
             src = src * self._continuum_factor(rho, t_em)
             lk = self.lines
@@ -401,8 +415,10 @@ class RelativisticBlackbody:
                 lsrc, xyz_lines, fade = self._locked_source(rho, t_em, g, mid, tag)
                 if lk.drama > 0.0:  # tint the blackbody toward the lines' colour (no light)
                     src[:3] = drama_tint(src[:3], xyz_lines, lk.drama * (1.0 - fade))
-                return src + lk.gain * path_static * doppler * lsrc / dtau, dtau
-            src = src + self._line_source(rho, t_em, g, path_static * doppler, mid) / dtau
+                return src + lk.gain * neb_line * path_static * doppler * lsrc / dtau, dtau
+            src = (
+                src + neb_line * self._line_source(rho, t_em, g, path_static * doppler, mid) / dtau
+            )
         return src, dtau
 
     def disc_source_and_tau(self, x, e):

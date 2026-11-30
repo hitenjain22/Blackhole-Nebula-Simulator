@@ -454,15 +454,17 @@ def _key(cfg: BackdropConfig, face: int) -> str:
     return hashlib.sha256(blob).hexdigest()[:16]
 
 
-def baked_faces(cfg: BackdropConfig, face_size: int, texel_directions, solid_angles):
+def baked_faces(cfg: BackdropConfig, face_size: int, texel_directions, solid_angles,
+                cache_tag: str = ""):  # fmt: skip
     """The backdrop's radiance on the sky cube (6, face_size, face_size, 3), normalized so its
     99.5th percentile (by solid angle) has luminance 1 (after clear_look when cfg.clarity > 0):
     baked at BAKE_FACE (cached on disk,
-    keyed by the settings and this module's source), bilinearly upsampled per face."""
+    keyed by the settings, this module's source and ``cache_tag``: the caller's turn of the
+    directions, render/spin_frame.py), bilinearly upsampled per face."""
     from scipy.ndimage import zoom
 
     n = min(BAKE_FACE, face_size)
-    path = CACHE / f"{_key(cfg, n)}.npy"
+    path = CACHE / f"{_key(cfg, n)}{cache_tag}.npy"
     if path.exists():
         low = np.load(path)
     else:

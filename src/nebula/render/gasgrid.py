@@ -838,3 +838,36 @@ def deposit_box(x, h, m, t, v, b: CartesianBox, kernel: str = "wendland_c4") -> 
     del acc
     return _finish(b, total, np.full((1, 1, 1), b.dx**3), res[:, 0].sum(), int(res[:, 1].sum()),
                    _has_tag(v))  # fmt: skip
+
+
+def merge_grids(a: GasGrid, b: GasGrid) -> GasGrid:
+    """Two deposits on the same grid combined as if all their particles had been deposited
+    together (the 3D nebula's cached deposit plus each frame's gas; render/nebula3d.py): masses
+    and densities add, T, T^4 (emission), velocity and colour tag are mass-weighted means. The
+    float32 fields are recombined from their mass-weighted sums (float64), so the result equals a
+    joint deposit to float32 rounding (tests/render/test_nebula3d.py)."""
+    if a.grid != b.grid:
+        raise ValueError("merge_grids: different grids")
+    ma, mb = a.mass, b.mass
+    mass = ma + mb
+    safe = np.where(mass > 0, mass, 1.0)
+    has = mass > 0
+
+    def mean(fa, fb):
+        return np.where(has, (fa.astype(np.float64) * ma + fb.astype(np.float64) * mb) / safe, 0.0)
+
+    t_mass = mean(a.t_mass, b.t_mass)
+    t4 = mean(a.t_em.astype(np.float64) ** 4, b.t_em.astype(np.float64) ** 4)
+    vel = np.where(has[..., None], (a.vel.astype(np.float64) * ma[..., None]
+                                    + b.vel.astype(np.float64) * mb[..., None]) / safe[..., None],
+                   0.0)  # fmt: skip
+    if (a.tag is None) != (b.tag is None):  # one side untagged: its mass counts as neutral 1/2
+        ta = a.tag if a.tag is not None else np.full(ma.shape, 0.5, np.float32)
+        tb = b.tag if b.tag is not None else np.full(mb.shape, 0.5, np.float32)
+    else:
+        ta, tb = a.tag, b.tag
+    tag = None if ta is None else mean(ta, tb).astype(np.float32)
+    rho = (a.rho.astype(np.float64) + b.rho.astype(np.float64)).astype(np.float32)
+    return GasGrid(a.grid, mass, rho, t_mass.astype(np.float32),
+                   (np.maximum(t4, 0.0) ** 0.25).astype(np.float32), vel.astype(np.float32),
+                   a.outside + b.outside, a.n_trilinear + b.n_trilinear, tag=tag)  # fmt: skip

@@ -68,6 +68,8 @@ const MAX_MARCH_STEPS: u32 = 400000u;  // per ray (normal rays take < 10^4; a ha
 const TWO_PI_F: f32 = 6.28318531;
 const U_HORIZON: f32 = 0.5;
 const RADIAL_EPS: f32 = 1e-7;
+// 3D nebula material (march.NEB_TAU_KEEP): the share of its optical depth it keeps
+const NEB_TAU_KEEP: f32 = 1.0e-3;
 
 // Trilinear interpolation at fractional indices (cell centres at integers); i, j clamped,
 // k wrapped if wrap_k (phi) else clamped. Mirrors render.march._trilinear.
@@ -543,7 +545,23 @@ fn march_chord(a: vec3<f32>, b: vec3<f32>, st_in: MarchState) -> MarchState {
                 let q = gas.colour2.x * f.x * t_m35;
                 let th = select(0.0, 1.0, gas.colour2.x > 0.0);
                 let alpha_g = mix(alpha, gas.colour2.w * f.x * sqrt(q * (1.0 + q)), th);
-                let dtau = alpha_g * path * doppler;
+                var dtau = alpha_g * path * doppler;
+                // #if LINES
+                // the 3D nebula's glow-only material (march.RelativisticBlackbody.source_and_dtau;
+                // DECISIONS 2026-11-29): tags above 1 mark it; its share fneb keeps NEB_TAU_KEEP
+                // of its optical depth (see-through), gives no continuum (its share is taken
+                // off the blackbody) and its lines are scaled by neb_gain (lp.lock5.z; 0 = off)
+                var tg = pr.v.w / f.x;
+                var neb_line = 1.0;
+                var neb_cont = 1.0;
+                if (lp.lock5.z > 0.0) {
+                    let fneb = clamp(tg - 1.0, 0.0, 1.0);
+                    tg = tg - 2.0 * fneb;
+                    dtau = dtau * (1.0 - (1.0 - NEB_TAU_KEEP) * fneb);
+                    neb_line = 1.0 + (lp.lock5.z - 1.0) * fneb;
+                    neb_cont = 1.0 - fneb;  // glow-only: no continuum from its share
+                }
+                // #endif
                 let bol_dtau = g2 * g2 * gas.model.y * (f.y / f.x) * dtau;
                 // #if LINES
                 // Phase 14 N1 (march.RelativisticBlackbody with LineLook): continuum x the blend
@@ -552,11 +570,11 @@ fn march_chord(a: vec3<f32>, b: vec3<f32>, st_in: MarchState) -> MarchState {
                 // self-absorption (1 - e^-dtau) / dtau
                 let s_cont = (1.0 - lp.look.y) + lp.look.y * sqrt(q / (1.0 + q));
                 let lfac = one_minus_exp_over_x(dtau);
-                let w = st.transmission * s_cont * bol_dtau * lfac;
+                let w = st.transmission * s_cont * neb_cont * bol_dtau * lfac;
                 var chroma = lut_chroma(g * t_em);
                 var lsrc: vec4<f32>;
                 if (lp.lock.x > 0.0) {  // round 7 locked recipe, drama tint (drama_tint)
-                    let lo = locked_source(f.x, t_em, g, mid, pr.v.w / f.x);
+                    let lo = locked_source(f.x, t_em, g, mid, tg);
                     lsrc = lo.src;
                     if (lp.lock4.y > 0.0 && lo.xyz.y > 0.0) {
                         let wt = lp.lock4.y * (1.0 - lo.fade);
@@ -566,7 +584,7 @@ fn march_chord(a: vec3<f32>, b: vec3<f32>, st_in: MarchState) -> MarchState {
                     lsrc = line_source(f.x, t_em, g, mid);
                 }
                 st.intensity += w * vec4<f32>(chroma, 1.0)
-                    + (st.transmission * lp.look.x * path * doppler * lfac) * lsrc;
+                    + (st.transmission * lp.look.x * neb_line * path * doppler * lfac) * lsrc;
                 // #else
                 let w = st.transmission * bol_dtau * one_minus_exp_over_x(dtau);
                 st.intensity += w * vec4<f32>(lut_chroma(g * t_em), 1.0);
@@ -934,7 +952,7 @@ struct LineParams {
     lock2: vec4<f32>,  // teal steepness (3 variety), n2_lo, n2_hi, s2_per_n2
     lock3: vec4<f32>,  // he1_ratio, scatter, n_reference [cm^-3], albedo
     lock4: vec4<f32>,  // av_max, drama, [O III] 4959/5007, [N II] 6548/6584
-    lock5: vec4<f32>,  // [S II] 6716 share, 1 = N4 tags (LineLook.tags), -, -
+    lock5: vec4<f32>,  // [S II] 6716 share, 1 = N4 tags (LineLook.tags), neb_gain, -
     d65: vec4<f32>,    // march.D65_XYZ (Y = 1), -
 };
 @group(0) @binding(18) var line_cmf: texture_2d<f32>;    // 471 x 1: (xbar, ybar, zbar, 0), 360-830 nm
