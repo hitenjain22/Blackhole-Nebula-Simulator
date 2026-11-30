@@ -27,7 +27,7 @@
 struct BoxParams {
     lo: vec4<f32>,      // lower corner xyz, cell size dx
     centre: vec4<f32>,  // centre xyz, half size
-    n: vec4<u32>,       // cells per side, active (0/1), -, -
+    n: vec4<u32>,       // cells per side, active (0/1), additive (0/1: CartesianBox.add), -
 };
 struct GasParams {
     grid: vec4<f32>,    // r_min, r_max, dln r, dtheta
@@ -234,21 +234,30 @@ fn brick_step_limit(p: vec3<f32>, e: vec3<f32>) -> f32 {
     return max(t0, 0.0) + EXIT_EPS * dx;
 }
 
-// Fields at p: the first active box covering p, blended into the log grid plus the bricks
-// (march.sample: the bricks hold particles the log grid does not, so their fields add).
+// Fields at p: the first active non-additive box covering p, blended into the log grid plus
+// the bricks (march.sample: the bricks hold particles the log grid does not, so their fields
+// add); then the additive boxes (the 3D nebula, CartesianBox.add) added on top.
 fn sample_fields(p: vec3<f32>) -> vec2<f32> {
-    let base = sample_log(p) + sample_bricks(p);
-    if (gas.box0.n.y != 0u) {
+    var base = sample_log(p) + sample_bricks(p);
+    var done = false;
+    if (gas.box0.n.y != 0u && gas.box0.n.z == 0u) {
         let w = box_weight(gas.box0, p);
         if (w > 0.0) {
-            return w * sample_box(box0_tex, gas.box0, p) + (1.0 - w) * base;
+            base = w * sample_box(box0_tex, gas.box0, p) + (1.0 - w) * base;
+            done = true;
         }
     }
-    if (gas.box1.n.y != 0u) {
+    if (!done && gas.box1.n.y != 0u && gas.box1.n.z == 0u) {
         let w = box_weight(gas.box1, p);
         if (w > 0.0) {
-            return w * sample_box(box1_tex, gas.box1, p) + (1.0 - w) * base;
+            base = w * sample_box(box1_tex, gas.box1, p) + (1.0 - w) * base;
         }
+    }
+    if (gas.box0.n.y != 0u && gas.box0.n.z != 0u) {
+        base += box_weight(gas.box0, p) * sample_box(box0_tex, gas.box0, p);
+    }
+    if (gas.box1.n.y != 0u && gas.box1.n.z != 0u) {
+        base += box_weight(gas.box1, p) * sample_box(box1_tex, gas.box1, p);
     }
     return base;
 }
@@ -354,22 +363,39 @@ fn sample_pair(p: vec3<f32>) -> Pair {
     var base: Pair;
     base.f = lg.f + bk.f;
     base.v = lg.v + bk.v;
-    if (gas.box0.n.y != 0u) {
+    var done = false;
+    if (gas.box0.n.y != 0u && gas.box0.n.z == 0u) {
         let w = box_weight(gas.box0, p);
         if (w > 0.0) {
             let bx = sample_pair_box(box0_tex, box0_vel, gas.box0, p);
             base.f = w * bx.f + (1.0 - w) * base.f;
             base.v = w * bx.v + (1.0 - w) * base.v;
-            return base;
+            done = true;
         }
     }
-    if (gas.box1.n.y != 0u) {
+    if (!done && gas.box1.n.y != 0u && gas.box1.n.z == 0u) {
         let w = box_weight(gas.box1, p);
         if (w > 0.0) {
             let bx = sample_pair_box(box1_tex, box1_vel, gas.box1, p);
             base.f = w * bx.f + (1.0 - w) * base.f;
             base.v = w * bx.v + (1.0 - w) * base.v;
-            return base;
+        }
+    }
+    // additive boxes (CartesianBox.add; march.sample_rho_gb): fields add on top
+    if (gas.box0.n.y != 0u && gas.box0.n.z != 0u) {
+        let w = box_weight(gas.box0, p);
+        if (w > 0.0) {
+            let bx = sample_pair_box(box0_tex, box0_vel, gas.box0, p);
+            base.f += w * bx.f;
+            base.v += w * bx.v;
+        }
+    }
+    if (gas.box1.n.y != 0u && gas.box1.n.z != 0u) {
+        let w = box_weight(gas.box1, p);
+        if (w > 0.0) {
+            let bx = sample_pair_box(box1_tex, box1_vel, gas.box1, p);
+            base.f += w * bx.f;
+            base.v += w * bx.v;
         }
     }
     return base;
@@ -391,17 +417,25 @@ fn lut_chroma(t: f32) -> vec3<f32> {
 
 // Local cell size of the finest grid at p (march.cell_size).
 fn cell_size(p: vec3<f32>) -> f32 {
-    if (gas.box0.n.y != 0u && box_inside(gas.box0, p)) {
-        return gas.box0.lo.w;
+    // additive boxes only limit the step (march.cell_size)
+    var add_dx = 3.0e38;
+    if (gas.box0.n.y != 0u && gas.box0.n.z != 0u && box_inside(gas.box0, p)) {
+        add_dx = min(add_dx, gas.box0.lo.w);
     }
-    if (gas.box1.n.y != 0u && box_inside(gas.box1, p)) {
-        return gas.box1.lo.w;
+    if (gas.box1.n.y != 0u && gas.box1.n.z != 0u && box_inside(gas.box1, p)) {
+        add_dx = min(add_dx, gas.box1.lo.w);
+    }
+    if (gas.box0.n.y != 0u && gas.box0.n.z == 0u && box_inside(gas.box0, p)) {
+        return min(gas.box0.lo.w, add_dx);
+    }
+    if (gas.box1.n.y != 0u && gas.box1.n.z == 0u && box_inside(gas.box1, p)) {
+        return min(gas.box1.lo.w, add_dx);
     }
     var size = max(length(p), gas.grid.x) * min(gas.grid.z, gas.grid.w);
     if (brick_allocated(p)) {
         size = min(size, gas.bricks.x);
     }
-    return size;
+    return min(size, add_dx);
 }
 
 // sin(2 pi x) for x in turns, accurate to ~1e-7: the angle is folded into a quarter turn

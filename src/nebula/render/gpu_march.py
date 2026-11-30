@@ -211,6 +211,7 @@ def _box_params(tex: Texture | None) -> tuple[np.ndarray, np.ndarray]:
         f[0:3], f[3] = b.lo, b.dx
         f[4:7], f[7] = b.centre, 0.5 * b.size
         u[0], u[1] = b.n, 1
+        u[2] = 1 if getattr(b, "add", False) else 0  # additive box (CartesianBox.add)
     return f, u
 
 

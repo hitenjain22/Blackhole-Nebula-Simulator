@@ -421,6 +421,7 @@ class Shot:
     camera_speed: dict | None = None  # [camera_speed]: steady-speed window (camera_path.py)
     nebula_keys: list | None = None  # [[nebula_keys]]: colour settings over the video
     nebula3d: dict | None = None  # [nebula3d]: the real 3D nebula arm (render/nebula3d.py)
+    tear: dict | None = None  # [tear]: tear-off strands from the arm (render/tear.py; needs it)
 
     def disc_r_in(self) -> float:
         """The inner disc's inner edge: [disc] r_in, or the ISCO of the shot's spin."""
@@ -481,11 +482,15 @@ class Shot:
             camera_speed=d.get("camera_speed"),
             nebula_keys=d.get("nebula_keys"),
             nebula3d=d.get("nebula3d"),
+            tear=d.get("tear"),
         )  # fmt: skip
         shot.validate()
         return shot
 
     def validate(self):
+        if self.tear and int(self.tear.get("on", 1)) and not (
+                self.nebula3d and int(self.nebula3d.get("on", 1))):  # fmt: skip
+            raise ShotError("[tear] needs the 3D nebula arm ([nebula3d])")
         if self.duration <= 0 or self.fps <= 0:
             raise ShotError("duration and fps must be positive")
         if self.colour not in ("grey", "true"):

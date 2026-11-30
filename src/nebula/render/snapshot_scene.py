@@ -79,15 +79,24 @@ def textures_from_particles(x, h, m, t, v, grid=None, boxes=(), bricks=None,
     r = 5,000 became a glowing fog around the box (and the camera) in the first approach
     preview, with the box showing as a bright square. Inside the box nothing changes (the box
     alone is sampled there); outside, those particles have no mass. ``box_extra``: per box, a
-    cached GasGrid on that box merged into it (gasgrid.merge_grids) or None."""
+    cached GasGrid on that box merged into it (gasgrid.merge_grids) or None. An additive box
+    (``"add": True``, CartesianBox.add; the 3D nebula) holds only its ``box_extra`` deposit:
+    the particles go to the log grid and bricks as if it were not there, and the renderer adds
+    its fields on top (march.sample), so gas inside it keeps the bricks' fine cells."""
     grid = grid or LogSphericalGrid()
     m = np.broadcast_to(np.asarray(m, float), (len(h),)).copy()
-    keep = ~inside_boxes(x, h, boxes) if boxes else np.ones(len(h), bool)
+    detail = [b for b in boxes if not b.get("add", False)]
+    keep = ~inside_boxes(x, h, detail) if detail else np.ones(len(h), bool)
     extra = list(box_extra) if box_extra is not None else [None] * len(boxes)
     box_texs = []
     for b, ex in zip(boxes, extra, strict=True):
+        if b.get("add", False):
+            if ex is None:
+                raise ValueError("an additive box needs its box_extra deposit")
+            box_texs.append(texture_from_gasgrid(ex))
+            continue
         g = deposit_box(x, h, m, t, v, CartesianBox(**b))
-        if ex is not None:  # a cached static deposit on the same box (the 3D nebula)
+        if ex is not None:  # a cached static deposit on the same box
             g = merge_grids(ex, g)
         box_texs.append(texture_from_gasgrid(g))
     if bricks is not None:

@@ -593,11 +593,20 @@ def sample(textures, p):
     if bricks is not None:
         br, bt = sample_bricks(bricks, p)
         lr, lt = lr + br, lt + bt
-    for tb in boxes:
+    for tb in boxes:  # the first (non-additive) detail box replaces log + bricks
+        if getattr(tb.grid, "add", False):
+            continue
         w = _box_weight(tb.grid, p)
         if w > 0.0:
             br, bt = sample_box(tb, p)
-            return w * br + (1.0 - w) * lr, w * bt + (1.0 - w) * lt
+            lr, lt = w * br + (1.0 - w) * lr, w * bt + (1.0 - w) * lt
+            break
+    for tb in boxes:  # additive boxes (CartesianBox.add) add on top
+        if getattr(tb.grid, "add", False):
+            w = _box_weight(tb.grid, p)
+            if w > 0.0:
+                br, bt = sample_box(tb, p)
+                lr, lt = lr + w * br, lt + w * bt
     return lr, lt
 
 
@@ -640,10 +649,22 @@ def sample_rho_gb(textures, p):
     lv = sample_log_rho_gb(base, p) if base is not None else np.zeros(3)
     if bricks is not None:
         lv = lv + sample_bricks_rho_gb(bricks, p)
-    for tb in boxes:
+    for tb in boxes:  # as ``sample``: the first non-additive box replaces, additive ones add
+        if getattr(tb.grid, "add", False):
+            continue
         w = _box_weight(tb.grid, p)
         if w > 0.0:
-            return w * sample_box_rho_gb(tb, p) + (1.0 - w) * lv
+            lv = w * sample_box_rho_gb(tb, p) + (1.0 - w) * lv
+            break
+    for tb in boxes:
+        if getattr(tb.grid, "add", False):
+            w = _box_weight(tb.grid, p)
+            if w > 0.0:
+                bv = sample_box_rho_gb(tb, p)
+                if len(bv) != len(lv):  # one side without the N4 tag: its rho x tag is 0, as
+                    # in the GPU's rgba textures (alpha 0 when untagged)
+                    lv, bv = np.resize(np.r_[lv, 0.0], 4)[:4], np.resize(np.r_[bv, 0.0], 4)[:4]
+                lv = lv + w * bv
     return lv
 
 
@@ -651,17 +672,21 @@ def cell_size(textures, p):
     """Local cell size of the finest grid at p (box dx; the bricks' dx where p's home brick is
     allocated, if finer; else r min(dln r, dth) on the log grid)."""
     base, boxes, bricks = _split(textures)
+    add_dx = math.inf  # additive boxes only limit the step (the gas under them stays sampled)
     for tb in boxes:
         b = tb.grid
         c, half = b.centre, 0.5 * b.size
         if all(abs(float(p[a]) - c[a]) <= half for a in range(3)):
-            return b.dx
+            if getattr(b, "add", False):
+                add_dx = min(add_dx, b.dx)
+                continue
+            return min(b.dx, add_dx)
     g = base.grid
     r = max(math.sqrt(float(p[0]) ** 2 + float(p[1]) ** 2 + float(p[2]) ** 2), g.r_min)
     size = r * min(g.dlnr, g.dth)
     if bricks is not None and home_allocated(bricks, p):
         size = min(size, bricks.lattice.dx)
-    return size
+    return min(size, add_dx)
 
 
 def brick_step_limit(textures, p, e):

@@ -870,3 +870,13 @@ Hiten on rounds 4-5: the colours themselves are "stunning, kind of what I imagin
 
 ## 2026-11-30: spin torque ledger test criterion replaced (Hiten approved)
 The ring test's L-ledger check (drift <= 2x the no-spin drift + 1e-7, set before the run) failed at 1.18e-6. Evidence that this is time-step error, not a bug: the same ring at half the step (orbfac 0.005, ~/runs_ph/spin_ring_check4_halfdt) gives 5.96e-7, ratio 1.98 (first order), and with the torque left out the drift is 0.309. So the tally accounts for the spin torque to 4e-6 of its effect. New criterion (Hiten 2026-11-30): dt / (dt/2) residual ratio in [1.6, 2.4], and the residual < 1e-5 of the spin's L change. The forces themselves are unaffected (node rate 1.0025, E ledger 5e-9 / 2.4e-9 at dt/2). Data: tests/data/phantom_spin_ring_halfdt.npz.
+
+## 2026-11-30: 3D nebula arm rework (branch nebula-arm-fixes; TRIAL, waiting on Hiten)
+Diagnosis with numbers: docs/research/nebula_brief/DIAGNOSIS.md. Proposed, in the trial shot configs/shots/full_story_arm2.toml only (full_story_slow.toml unchanged):
+- The arm is plain gas, the same material as the cloud (neb_gain 0; the glow-only cheat stays in the code, off). Density 6e-4 of the cloud's mean at the tip: optically thin (tau ~1 across the tip) and about as bright as the cloud. Labelled cheat as before: static, procedural, does not feel gravity.
+- Shape: `taper` 0.5 (density ~ (r_tip / R)^0.5: even glow along the arm) and `end_fade` 0.45 (no visible root); length 3,500, r_root 700, same direction (it points at the painted body).
+- Additive boxes (`CartesianBox.add`; march.py and gas_march.wgsl sample_fields / sample_pair / cell_size): the arm's box adds to the log grid + bricks instead of replacing them, so the cloud keeps its 1-unit bricks inside the arm's box (it was drawn at 14-unit cells). Tests: tests/render/test_additive_box.py (CPU and GPU vs CPU).
+- Tear-off strands (render/tear.py, `[tear]`): first piece of phase-14 N5. Gravity-only GN orbits (render.interpolate.advance), anchored to the arm at their far end (x = (1 - a) x_orbit + a x_0, a labelled cheat), dropped within 2,000 of the hole (N5's split rule), h from the strand's own stretch (mass kept), faded out over days 55-85. Strands deep inside the arm's box are deposited in it (merged with the arm), the rest go with the gas. Tests: tests/render/test_tear.py.
+- Painted wake and knot off (the 3D arm and the strands replace them); the painted body stays.
+- `n_ref` keyed to 2e11 cm^-3 until 10 s, back to n_sat (3e13) by 17 s: scattered light ~ n, so referenced to n_sat it outshone the thin arm's lines 20-90x (blue-grey arm). Labelled look.
+- Soft-glow ramp (bloom 0.04, scatter 0.2) moved from 12 s to 17 s ("early glow too strong").

@@ -10,10 +10,15 @@ T + length u (u = ``direction``, normalized, pointing away from the hole):
     s       = clip((p - T) . u / length, 0, 1)          position along the arm (0 tip, 1 root)
     d       = |p - T - s length u|                      distance from the axis
     R(s)    = r_tip + (r_root - r_tip) s^0.7             tube radius, widening to the root
+    taper   = (r_tip / R(s))^taper x (1 - smoothstep((s - (1 - end_fade)) / end_fade))
+            the density thins as the tube widens (taper 1/2 keeps the line glow across the arm,
+            ~ n^2 x width, about even from tip to root, so the root does not outshine the tip)
+            and fades to nothing over the last ``end_fade`` of the length, so the arm has no
+            visible end and runs out into the painted nebula behind it (2026-11-30)
     q       = p / scale + WARP (fbm(p/2scale + 11), fbm(.. + 23), fbm(.. + 37))   (folds)
     edge    = smoothstep((R(s) (0.75 + 0.5 fbm(q / 2 + 5)) - d) / (0.35 R(s)))   lumpy surface
     ridge   = 1 - |2 fbm(q) - 1|                         filaments (backdrop.py's recipe)
-    rho     = edge (FILL + RIDGE_GAIN ridge^3) (1 - cavity),
+    rho     = edge (FILL + RIDGE_GAIN ridge^3) (1 - cavity) taper,
     cavity  = smoothstep((cavity_r - |p - C|) / (0.3 cavity_r))   the blob's own volume (C the
               cloud's start) is left empty: the simulated cloud is the gas there, and after it
               leaves the arm keeps a torn-out pocket
@@ -63,6 +68,8 @@ class Nebula3DConfig:
     h_min: float = 6.0
     h_max: float = 60.0
     tag_spread: float = 0.8
+    taper: float = 0.0  # density x (r_tip / R(s))^taper (0: off, the 2026-11-29 arm)
+    end_fade: float = 0.0  # share of the length over which the root fades out (0: off)
 
 
 @dataclass(frozen=True)
@@ -99,7 +106,10 @@ def field(p: np.ndarray, cfg: Nebula3DConfig) -> np.ndarray:
     ridge = 1.0 - np.abs(2.0 * _fbm_ref(q[:, 0], q[:, 1], q[:, 2], 4, 105) - 1.0)
     dc = np.linalg.norm(p - np.asarray(cfg.cloud_start, float), axis=1)
     cavity = _smooth((cfg.cavity_r - dc) / (0.3 * cfg.cavity_r))
-    return edge * (FILL + RIDGE_GAIN * ridge**3) * (1.0 - cavity)
+    taper = (cfg.r_tip / rad) ** cfg.taper
+    if cfg.end_fade > 0.0:
+        taper = taper * (1.0 - _smooth((s - (1.0 - cfg.end_fade)) / cfg.end_fade))
+    return edge * (FILL + RIDGE_GAIN * ridge**3) * (1.0 - cavity) * taper
 
 
 def tags(p: np.ndarray, cfg: Nebula3DConfig) -> np.ndarray:

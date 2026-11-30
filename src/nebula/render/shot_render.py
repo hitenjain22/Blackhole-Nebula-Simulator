@@ -43,6 +43,7 @@ from nebula.render.gas_frames import (
     compose_colour,
 )
 from nebula.render.gas_look import motion_blur_copies
+from nebula.render.gasgrid import CartesianBox, deposit_box, merge_grids
 from nebula.render.gpu_march import (
     OUT_COLOUR_PICTURE,
     OUT_PICTURE,
@@ -255,6 +256,7 @@ class ShotRenderer:
         self._tags_on = bool(self.colour and shot.nebula is not None and int(nb["tags"]))
         self.easer = JunctionEaser(shot.sources, timeline, load_snap)  # joins between runs
         self._neb = None  # the 3D nebula's (box, cached deposit), built on the first frame
+        self._tear_st = None  # the tear-off strands (render/tear.py), built on the first frame
         self.base = None
         self.adapt = np.zeros(len(plan.video_t))  # automatic exposure stops (adapt_exposure)
 
@@ -409,6 +411,29 @@ class ShotRenderer:
         neb = self._nebula3d()
         if neb is not None:  # the 3D nebula arm: its own box, its deposit cached (static)
             boxes, extra = [*boxes, neb[0]], [*extra, neb[1]]
+            tr = self._tear(t)
+            if tr is not None and len(tr[0]):
+                # tear-off strands (render/tear.py), drawn like gas: those deep inside the arm's
+                # box are deposited there (merged with the arm), the rest go with the gas
+                xt, pt, ht, mt = tr
+                vt = gn_static_frame_velocity(xt, pt)[1] if self.colour else np.zeros_like(xt)
+                if self.rot is not None:
+                    xt, vt = xt @ self.rot.T, vt @ self.rot.T
+                vt = np.c_[vt, np.full(len(vt), 0.5)]  # the arm's box always carries the tag
+                ht = ht * float(look["h_scale"])
+                tt = np.full(len(xt), 1e4)
+                deep = inside_boxes(xt, ht, [neb[0]])
+                if deep.any():
+                    extra[-1] = merge_grids(
+                        neb[1],
+                        deposit_box(
+                            xt[deep], ht[deep], mt[deep], tt[deep], vt[deep], CartesianBox(**neb[0])
+                        ),
+                    )
+                rest = ~deep
+                x, h = np.concatenate([x, xt[rest]]), np.concatenate([h, ht[rest]])
+                mass, temp = np.concatenate([mass, mt[rest]]), np.concatenate([temp, tt[rest]])
+                v = np.concatenate([v, vt[rest] if v.shape[1] == 4 else vt[rest, :3]])
         texs = textures_from_particles(x, h, mass, temp, v, self.grid, boxes,
                                        self.shot.brick_lattice(t / CODE_DAY),
                                        box_extra=extra)  # fmt: skip
@@ -458,15 +483,42 @@ class ShotRenderer:
             rho0 = m0 * len(first.ids) / (4.0 / 3.0 * np.pi * cfg.cloud_radius**3)
             p = sample(cfg, cloud_mean_rho=rho0)
             xn = p.x if self.rot is None else p.x @ self.rot.T
-            # at rest; the tag channel always: 2 + its colour tag marks the glow-only material
-            # (march.LineLook.neb_gain; gas merged into the box counts as neutral 1/2)
-            vn = np.c_[np.zeros((len(xn), 3)), 2.0 + p.tag]
-            box = box_around(xn, p.h, box_n)
+            # at rest; the tag channel always. With [nebula] neb_gain > 0 the tag is 2 + its
+            # colour tag, marking the glow-only material (march.LineLook.neb_gain); with
+            # neb_gain 0 (default) the arm is plain gas: the same material as the cloud, only
+            # thinner (Nebula3DConfig.density; DECISIONS 2026-11-30)
+            neb_gain = float({**NEBULA_SETTINGS, **(self.shot.nebula or {})}["neb_gain"])
+            vn = np.c_[np.zeros((len(xn), 3)), (2.0 if neb_gain > 0.0 else 0.0) + p.tag]
+            # additive (CartesianBox.add): the gas keeps its bricks inside the nebula's box
+            box = {**box_around(xn, p.h, box_n), "add": True}
             g = deposit_box(xn, p.h, p.mass, np.full(len(xn), 1e4), vn, CartesianBox(**box))
             self._neb = (box, g)
             print(f"  3D nebula: {len(xn)} particles, box {box['size']:.0f} units / {box_n} "
                   f"cells ({box['size'] / box_n:.1f} per cell)", flush=True)  # fmt: skip
         return self._neb
+
+    def _tear(self, t: float):
+        """(x, p, h, mass) of the tear-off strands at code time t (render/tear.py; DECISIONS
+        2026-11-30), or None. Built once from the [nebula3d] arm and the story's first
+        snapshot (cloud positions and velocities, world frame)."""
+        td = self.shot.tear
+        if not td or not int(td.get("on", 1)):
+            return None
+        if self._tear_st is None:
+            from nebula.physics.gravity import gn_v_from_p
+            from nebula.render import tear
+            from nebula.render.nebula3d import config_from_settings
+
+            arm, _ = config_from_settings(self.shot.nebula3d)
+            first = load_snap(self.timeline.paths[0])
+            m0 = float(np.mean(self._eos_mass(0)[1]))
+            rho0 = m0 * len(first.ids) / (4.0 / 3.0 * np.pi * arm.cloud_radius**3)
+            self._tear_st = tear.build(tear.config_from_settings(td), arm, arm.density * rho0,
+                                       first.x, gn_v_from_p(first.x, first.p))  # fmt: skip
+            print(f"  tear-off strands: {len(self._tear_st.x0)} points", flush=True)
+        from nebula.render import tear
+
+        return tear.at(self._tear_st, t - float(self.timeline.times[0]), CODE_DAY)
 
     def calibrate(self, probes=None):
         """Base exposure: median of the auto exposures of N_PROBES frames over the shot."""

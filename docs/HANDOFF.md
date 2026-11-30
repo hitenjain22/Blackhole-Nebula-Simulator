@@ -23,6 +23,29 @@ exact after every step (what runs, what's uncommitted, what's next).
 
 ## 0. RESUME HERE (live status; update after every step)
 
+### 2026-11-30 afternoon: nebula arm rework from the Claude app (branch `nebula-arm-fixes`)
+- Hiten asked the Claude app (cloud session, no Mac GPU, no runs/) to diagnose and fix the 3D arm
+  and the opening. Work is on branch **nebula-arm-fixes** (pushed), NOT merged into main: Hiten
+  reviews first. Diagnosis with numbers: docs/research/nebula_brief/DIAGNOSIS.md; decisions:
+  DECISIONS 2026-11-30 "3D nebula arm rework"; AI_LOG 2026-11-30 (Claude app).
+- Code: render/nebula3d.py (taper, end_fade), additive boxes (gasgrid.CartesianBox.add, march.py
+  sample / sample_rho_gb / cell_size, gas_march.wgsl twins, gpu_march._box_params,
+  snapshot_scene routing), render/tear.py (tear-off strands) + Shot.tear + ShotRenderer._tear,
+  plain-material tag when neb_gain is 0. Trial shot configs/shots/full_story_arm2.toml
+  (full_story_slow + arm2 changes, each commented "arm2").
+- Tools: scripts/synthetic_opening_run.py (ballistic stand-in run, for machines without runs/),
+  scripts/opening_stills.py (full-frame sheets with a fair auto exposure, --source, --swing),
+  scripts/arm_density_window.py (the density table).
+- Tests: tests/render/test_additive_box.py, tests/render/test_tear.py (pass on the cloud
+  machine, GPU tests on llvmpipe). The full suite ran there too (result in the commit message);
+  **rerun the full suite on the Mac before merging** (Metal can differ from llvmpipe).
+- **Next on the Mac:** stills from the real runs:
+  `uv run python scripts/opening_stills.py configs/shots/full_story_arm2.toml 0,6,12 640 arm2 "arm2:" --swing=25`
+  and the same with full_story_slow.toml as "now"; show Hiten full frames side by side; tune
+  [nebula3d] density (brightness), [tear] neck/fade, n_ref keys. Memory: box_n 192 (default);
+  256 needs ~0.4 GB more on the GPU.
+
+
 ### 2026-11-30 midday (latest)
 - Overnight miss: the half-dt torque check died on a wrong file name, the waiter missed it, R7 did
   not launch, nebula-sim-2 idle ~11 h (AI_LOG). Rerun: residual halves with dt (ratio 1.98), so the

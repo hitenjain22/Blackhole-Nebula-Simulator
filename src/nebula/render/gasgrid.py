@@ -93,6 +93,10 @@ class CartesianBox:
     centre: tuple[float, float, float]
     size: float
     n: int = 160
+    # additive box (the 3D nebula's static deposit, render/nebula3d.py): its fields ADD to the
+    # log grid + bricks instead of replacing them, so gas inside it keeps its fine bricks
+    # (march.sample; gas_march.wgsl sample_fields). Holds only its own cached deposit.
+    add: bool = False
 
     @property
     def dx(self) -> float:
