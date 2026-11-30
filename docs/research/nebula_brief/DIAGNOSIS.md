@@ -39,11 +39,12 @@ picked over 2e-4: at 2e-4 the arm sat ~5 stops below the auto-exposed cloud and 
 
 ## What to look at
 
-- `outputs/checks/looks/before_sheet.png`: today's shot (left) and the 2026-11-29 arm (right)
-  at 0 / 6 / 12 s.
-- `outputs/checks/looks/fix1_sheet.png`: the first fix (thin arm) with the scattered-light
-  problem (blue-grey), plus a 25-degree camera swing.
-- `outputs/checks/looks/fix3_sheet.png`: the current settings, 0 and 6 s, plus the swing.
+- `3_now_vs_arm2_standin.png` (this folder): left today's full_story_slow, right the arm2 trial
+  shot, at 0 / 6 / 12 s, then the same three with the camera swung 25 degrees (parallax check).
+  Without the 3D arm the swung camera loses the painted nebula and the cloud floats alone; with
+  it the pink arm stays behind the blob and runs out of frame. Still weak: the arm is a muted
+  mauve next to the vivid painted pink, and the tear-off strands are too faint to read as
+  strands at 480 px; both need the real run and a short clip to judge.
 
 These are stand-in renders (ballistic cloud, 480 px, cloud machine). The real check is on the
 Mac with the real runs (about 1-2 minutes per frame there):
