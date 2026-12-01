@@ -23,7 +23,7 @@ exact after every step (what runs, what's uncommitted, what's next).
 
 ## 0. RESUME HERE (live status; update after every step)
 
-### SNAPSHOT 2026-12-01 14:15 PST (Tuesday). Read all of this before doing anything.
+### SNAPSHOT 2026-12-01 14:20 PST (Tuesday). Read all of this before doing anything.
 
 **What Hiten asked last (2026-12-01 ~12:40):** keep this file SUPER accurate and in depth (he may
 run out of weekly usage and switch accounts; the next session must continue as if nothing
@@ -94,6 +94,12 @@ colours lose light) -> clarity 0.4 for this nebula (or a luminance-only contrast
 directions for Hiten: outputs/checks/nebula_v2_colour_directions.png: A mostly pink (log_u_wall
 -3.3, sat 0.75, exp 1.0, clarity 1.3), B pink + teal blended (log_u_wall -2.8, sat 0.85, exp 1.4,
 clarity 0.4; a bit washed out: exposure lower next). Still blurry (prototype grid).
+**Hiten ~14:20 (decision): "Pink and teal with maybe more colors too, but fix the brightness and
+realness and texture on everything too"** -> direction B, plus: more colours (deep-red [S II]/[N II]
+rims from the ambient bath, blue dust-scattered haze near the cluster, gold where they mix),
+exposure down (B was washed out), texture/realism (finer grid, finer turbulence octaves,
+curl-noise-style wisps, dust lanes in front). He said he will run out of usage soon: keep this
+snapshot exact after every step.
 
 **Hiten's verdicts so far, in order (so you know what he likes):**
 1. Painted backdrop nebula (sky, at infinity): the blob never comes out of it ("our whole problem
