@@ -573,7 +573,15 @@ class ShotRenderer:
                                    edge=float(nv["edge"]), voxel=float(nv["voxel"]),
                                    voxel_depth=float(nv["voxel_depth"]),
                                    stretch=float(nv["stretch"]), gain=float(nv["gain"]),
-                                   clarity=float(nv["clarity"]))  # fmt: skip
+                                   clarity=float(nv["clarity"]), arm=int(nv["arm"]),
+                                   arm_root=tuple(float(v) for v in nv["arm_root"]),
+                                   arm_bend=tuple(float(v) for v in nv["arm_bend"]),
+                                   arm_r_root=float(nv["arm_r_root"]),
+                                   arm_r_tip=float(nv["arm_r_tip"]),
+                                   arm_gain=float(nv["arm_gain"]),
+                                   arm_carve=float(nv["arm_carve"]),
+                                   knot_gain=float(nv["knot_gain"]),
+                                   arm_wobble=float(nv["arm_wobble"]))  # fmt: skip
             vol = NV.bake(backdrop_config(self.stars), vcfg)
             fin = NV.finish_constants(vol, self._sky_level, vcfg.clarity)
             print(f"  3D nebula: {vol.dims} voxels, {vol.data.nbytes / 1e6:.0f} MB, "

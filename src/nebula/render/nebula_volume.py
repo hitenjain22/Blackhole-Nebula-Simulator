@@ -96,6 +96,13 @@ from nebula.render.backdrop import (
 )
 
 SQRT_2PI = math.sqrt(2.0 * math.pi)
+ARM_K = 48  # segments of the arm's axis (a quadratic Bezier, as a polyline)
+ARM_FADE_IN = 0.25  # the arm fades in over this first part of its length (it leaves the body)
+ARM_COLUMN = 1.6  # a tube's mean chord / its radius (light per length = column / this)
+ARM_FILL = 0.015  # the arm's own fill under the filaments (x lumps): it stays one connected arm
+EDGE_AMP = 0.8  # the arm's ragged edge: radius x (1 - EDGE_AMP / 2 + EDGE_AMP noise)
+EDGE_F = 1.5  # its noise frequency (x the warped noise point q: features ~1,300 units)
+WOB_F = 2.2  # the wobble field's frequency (x the noise point p: features ~900 units)
 CUT_SIGMA = 4.0  # Gaussians (wake depth, knot) are taken as 0 beyond this many sigma
 
 
@@ -134,6 +141,18 @@ class VolumeConfig:
     knot_sigma: float = 0.0  # knot's 3D width (0: the painted knot's angular width at the blob)
     stretch: float = 1.5  # noise features this many times longer along the eye's line of sight
     gain: float = 0.71  # octave persistence of the fine detail (base, ridge; painting 0.5)
+    # the arm (Hiten 2026-11-30: the ball comes from the tip of a nebula arm reaching out): a
+    # curved tube of the nebula's material from inside the body to the blob (module notes)
+    arm: int = 0  # 0 = no arm (1: the arm replaces the painted wake)
+    arm_root: tuple[float, float, float] = (34.0, -12.0, 1000.0)  # az, elev (deg, from the eye,
+    # world frame) and distance behind the blob of the arm's root
+    arm_bend: tuple[float, float, float] = (0.0, 0.0, 0.0)  # control point offset (world)
+    arm_r_root: float = 600.0  # tube radius at the root
+    arm_r_tip: float = 110.0  # and at the tip (the blob's r90 is ~60)
+    arm_gain: float = 1.0  # its brightness seen across it / the body's seen through the slab
+    arm_carve: float = 8.0  # deg: the body is cut away within this angle of the blob (eye's view)
+    knot_gain: float = 1.0  # the painted knot's glow round the blob x this (0: the arm's tip only)
+    arm_wobble: float = 0.0  # the arm's axis wanders by up to this x its local radius (organic)
 
 
 @dataclass(frozen=True)
@@ -162,6 +181,12 @@ class Geometry:
     tw_w: float
     knot: float
     kv: np.ndarray  # knot direction (nebula frame; only for reference checks)
+    arm_pts: np.ndarray  # (ARM_K + 1, 3) the arm's axis, root to tip (world); empty: no arm
+    arm_s: np.ndarray  # (ARM_K + 1,) position along it, 0 at the root, 1 at the tip
+    arm_lo: np.ndarray  # the arm's box (axis +- the root radius)
+    arm_hi: np.ndarray
+    blob_dir: np.ndarray  # unit vector eye -> blob (world)
+    cos_carve: tuple[float, float]  # cos of carve / 2 and carve (the body's cut round the blob)
 
 
 def geometry(bcfg: BackdropConfig, vcfg: VolumeConfig) -> Geometry:
@@ -175,6 +200,25 @@ def geometry(bcfg: BackdropConfig, vcfg: VolumeConfig) -> Geometry:
     ang = np.radians(bcfg.angle_deg)
     rho_f = rho_blob - vcfg.front
     rho_b = rho_blob + vcfg.depth
+    blob_dir = (blob - eye) / rho_blob
+    if vcfg.arm:
+        az, el, behind = (float(v) for v in vcfg.arm_root)
+        a, e = np.radians(az), np.radians(el)
+        root = eye + (rho_blob + behind) * np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a),
+                                                     np.sin(e)])  # fmt: skip
+        ctrl = 0.5 * (root + blob) + np.asarray(vcfg.arm_bend, float)
+        t = np.linspace(0.0, 1.0, ARM_K + 1)[:, None]
+        arm_pts = (1 - t) ** 2 * root + 2 * t * (1 - t) * ctrl + t**2 * blob  # quadratic Bezier
+        seg = np.linalg.norm(np.diff(arm_pts, axis=0), axis=1)
+        arm_s = np.r_[0.0, np.cumsum(seg)] / seg.sum()  # by length along the axis
+        arm_lo = arm_pts.min(0) - vcfg.arm_r_root * 1.25
+        arm_hi = arm_pts.max(0) + vcfg.arm_r_root * 1.25
+        cc = (float(np.cos(np.radians(0.5 * vcfg.arm_carve))),
+              float(np.cos(np.radians(vcfg.arm_carve))))  # fmt: skip
+    else:
+        arm_pts, arm_s = np.zeros((0, 3)), np.zeros(0)
+        arm_lo, arm_hi = np.zeros(3), np.zeros(3)
+        cc = (2.0, 2.0)  # no carve (cos never reaches 2)
     return Geometry(eye=eye, blob=blob, rot=rot, rho_blob=rho_blob,
                     stretch=float(vcfg.stretch), gain=float(vcfg.gain), rho_f=rho_f,
                     rho_b=rho_b,
@@ -182,8 +226,9 @@ def geometry(bcfg: BackdropConfig, vcfg: VolumeConfig) -> Geometry:
                     s_k=float(s_k), sig=float(np.radians(bcfg.size_deg)),
                     aspect=float(bcfg.aspect), ca=float(np.cos(ang)), sa=float(np.sin(ang)),
                     ta=ta, tn=tn, arc=float(arc), tw_w=tw_w,
-                    knot=float(bcfg.knot) if arc > 0.0 else 0.0,
-                    kv=_knot_dir(bcfg, rot, ta))  # fmt: skip
+                    knot=float(bcfg.knot) * float(vcfg.knot_gain) if arc > 0.0 else 0.0,
+                    kv=_knot_dir(bcfg, rot, ta), arm_pts=arm_pts, arm_s=arm_s, arm_lo=arm_lo,
+                    arm_hi=arm_hi, blob_dir=blob_dir, cos_carve=cc)  # fmt: skip
 
 
 # --------------------------------------------------------------------------- reference (NumPy)
@@ -196,6 +241,7 @@ def field_reference(x: np.ndarray, bcfg: BackdropConfig, vcfg: VolumeConfig) -> 
     pink, teal = line_colours()
     sd = bcfg.seed
     x = np.asarray(x, float)
+    wake_arc = 0.0 if vcfg.arm else gm.arc  # the arm replaces the painted wake
     v = x - gm.eye
     rho = np.linalg.norm(v, axis=1)
     vl = v @ gm.rot.T  # the nebula's frame
@@ -210,10 +256,10 @@ def field_reference(x: np.ndarray, bcfg: BackdropConfig, vcfg: VolumeConfig) -> 
     lump = _fbm_ref(BODY_FREQ * dl[:, 0] + 5.0, BODY_FREQ * dl[:, 1] + 5.0,
                     BODY_FREQ * dl[:, 2] + 5.0, 3, sd + 900)  # fmt: skip
     m = _smooth_ref((body * (0.4 + 1.2 * lump) - BODY_LO) / (BODY_HI - BODY_LO))
-    if gm.arc > 0.0:
+    if wake_arc > 0.0:
         delta = np.arcsin(np.clip(dl @ gm.tn, -1.0, 1.0))
         dp = dl - (dl @ gm.tn)[:, None] * gm.tn
-        sarc = np.arctan2(np.cross(gm.ta, dp) @ gm.tn, dp @ gm.ta) / gm.arc
+        sarc = np.arctan2(np.cross(gm.ta, dp) @ gm.tn, dp @ gm.ta) / wake_arc
         wid = gm.tw_w * (1.0 - 0.5 * np.clip(sarc, 0.0, 1.0))
         tr = (np.exp(-0.5 * (delta / wid) ** 2) * _smooth_ref((sarc + 0.15) / 0.15)
               * (1.0 - _smooth_ref((sarc - 0.55) / 0.45)))  # fmt: skip
@@ -236,14 +282,56 @@ def field_reference(x: np.ndarray, bcfg: BackdropConfig, vcfg: VolumeConfig) -> 
     lumps = 0.3 + 2.0 * _fbm_ref(px / 2 + 91.0, py / 2 + 91.0, pz / 2 + 91.0, 5, sd + 800) ** 2
     base = np.maximum(_fbmg_ref(qx, qy, qz, 6, sd, gm.gain) - GAS_CUT, 0.0)
     ridge = 1.0 - np.abs(2.0 * _fbmg_ref(2 * qx, 2 * qy, 2 * qz, 4, sd + 500, gm.gain) - 1.0)
-    g_b = m * (FILL * lumps + base**GAS_POW * (0.3 + 2.0 * ridge**3))
-    g_l = g_b * dep / gm.length
-    if gm.arc > 0.0:
+    mat = FILL * lumps + base**GAS_POW * (0.3 + 2.0 * ridge**3)  # the nebula's material
+    # the arm (vcfg.arm): the body cut away round the blob's direction, and a tube of the same
+    # material from the root to the blob
+    cosb = (v @ gm.blob_dir) / np.maximum(rho, 1e-300)
+    z = np.clip((gm.cos_carve[0] - cosb) / max(gm.cos_carve[0] - gm.cos_carve[1], 1e-12), 0, 1)
+    m = m * np.where(cosb > gm.cos_carve[1], z * z * (3.0 - 2.0 * z), 1.0)
+    tube = np.zeros(len(x))
+    radius = np.ones(len(x))
+    if len(gm.arm_pts):
+        d_best = np.full(len(x), np.inf)
+        s_best = np.zeros(len(x))
+        for k in range(ARM_K):
+            a, b = gm.arm_pts[k], gm.arm_pts[k + 1]
+            ab = b - a
+            t = np.clip(((x - a) @ ab) / (ab @ ab), 0.0, 1.0)
+            d = np.linalg.norm(x - (a + t[:, None] * ab), axis=1)
+            better = d < d_best
+            d_best = np.where(better, d, d_best)
+            s_best = np.where(better, gm.arm_s[k] + t * (gm.arm_s[k + 1] - gm.arm_s[k]), s_best)
+        radius = vcfg.arm_r_root + (vcfg.arm_r_tip - vcfg.arm_r_root) * s_best**0.7
+        if vcfg.arm_wobble > 0.0:  # the point moved by a smooth field: the arm wanders
+            amp = 2.0 * vcfg.arm_wobble * radius
+            wx, wy, wz = px * WOB_F, py * WOB_F, pz * WOB_F
+            xw = x + amp[:, None] * np.stack([
+                _fbm_ref(wx + 131.0, wy + 131.0, wz + 131.0, 2, sd + 107) - 0.5,
+                _fbm_ref(wx + 151.0, wy + 151.0, wz + 151.0, 2, sd + 108) - 0.5,
+                _fbm_ref(wx + 171.0, wy + 171.0, wz + 171.0, 2, sd + 109) - 0.5,
+            ], axis=1)  # fmt: skip
+            d_best = np.full(len(x), np.inf)
+            for k in range(ARM_K):
+                a, b = gm.arm_pts[k], gm.arm_pts[k + 1]
+                ab = b - a
+                t = np.clip(((xw - a) @ ab) / (ab @ ab), 0.0, 1.0)
+                d_best = np.minimum(d_best, np.linalg.norm(xw - (a + t[:, None] * ab), axis=1))
+        edge_n = _fbm_ref(qx * EDGE_F + 5.0, qy * EDGE_F + 5.0, qz * EDGE_F + 5.0, 4, sd + 104)
+        tube = (_smooth_ref((radius * (1.0 - EDGE_AMP / 2 + EDGE_AMP * edge_n) - d_best)
+                            / (0.35 * radius))
+                * _smooth_ref(s_best / ARM_FADE_IN) * vcfg.arm_gain)  # fmt: skip
+    g_b = m * mat
+    g_l = g_b * dep / gm.length + tube * (mat + ARM_FILL * lumps) / (ARM_COLUMN * radius)
+    if wake_arc > 0.0:
         st = _fbm_ref(STREAK_ALONG * sarc, delta / gm.tw_w * STREAK_PERP, 0.37 * zw, 4, sd + 1000)
         g_l = g_l + TRAIL_GAIN * tr * np.maximum(st - 0.25, 0.0) ** 1.5 * gw / (gm.s_w * SQRT_2PI)
     e_l = KNOT_SCALE * gm.knot * gk * lumps * (0.4 + 1.2 * ridge**2) / (gm.s_k * SQRT_2PI)
     dk = _fbm_ref(1.3 * qx + 51.0, 1.3 * qy + 51.0, 1.3 * qz + 51.0, 5, sd + 600)
-    k_l = bcfg.dust * m * np.maximum(dk - DUST_CUT, 0.0) * dep / gm.length
+    k_l = (
+        bcfg.dust
+        * np.maximum(dk - DUST_CUT, 0.0)
+        * (m * dep / gm.length + tube / (ARM_COLUMN * radius))
+    )
     tw = _fbm_ref(0.4 * qx + 71.0, 0.4 * qy + 71.0, 0.4 * qz + 71.0, 2, sd + 700)
     w = np.clip((tw - 0.5) / 0.15 + bcfg.teal, 0.0, 1.0)
     w = w * w * (3.0 - 2.0 * w) * core
@@ -263,7 +351,8 @@ def field_reference(x: np.ndarray, bcfg: BackdropConfig, vcfg: VolumeConfig) -> 
 @njit(cache=True, parallel=True)
 def _field_fast(x, eye, blob, rot, rho_blob, stretch, gain, rho_f, rho_b, edge, length, s_w,
                 s_k, sig, aspect, ca, sa, ta, tn, arc, tw_w, knot, dust, teal_bias, sat,
-                knot_white, sd, pink, teal):  # fmt: skip
+                knot_white, sd, pink, teal, arm_pts, arm_s, arm_lo, arm_hi, r_root, r_tip,
+                arm_gain, blob_dir, cc0, cc1, wobble):  # fmt: skip
     n = x.shape[0]
     out = np.zeros((n, 4))
     for i in prange(n):
@@ -275,7 +364,13 @@ def _field_fast(x, eye, blob, rot, rho_blob, stretch, gain, rho_f, rho_b, edge, 
         b0, b1, b2 = x[i, 0] - blob[0], x[i, 1] - blob[1], x[i, 2] - blob[2]
         rk2 = (b0 * b0 + b1 * b1 + b2 * b2) / (s_k * s_k)
         gk = math.exp(-0.5 * rk2) if rk2 < CUT_SIGMA * CUT_SIGMA else 0.0
-        if dep == 0.0 and gw == 0.0 and gk == 0.0:
+        in_arm = (
+            arm_pts.shape[0] > 0
+            and arm_lo[0] <= x[i, 0] <= arm_hi[0]
+            and arm_lo[1] <= x[i, 1] <= arm_hi[1]
+            and arm_lo[2] <= x[i, 2] <= arm_hi[2]
+        )
+        if dep == 0.0 and gw == 0.0 and gk == 0.0 and not in_arm:
             continue  # nothing here (the reference computes exact zeros)
         vl0 = rot[0, 0] * v0 + rot[0, 1] * v1 + rot[0, 2] * v2
         vl1 = rot[1, 0] * v0 + rot[1, 1] * v1 + rot[1, 2] * v2
@@ -314,14 +409,68 @@ def _field_fast(x, eye, blob, rot, rho_blob, stretch, gain, rho_f, rho_b, edge, 
         lumps = 0.3 + 2.0 * _fbm(px / 2 + 91.0, py / 2 + 91.0, pz / 2 + 91.0, 5, sd + 800) ** 2
         base = max(_fbmg(qx, qy, qz, 6, sd, gain) - GAS_CUT, 0.0)
         ridge = 1.0 - abs(2.0 * _fbmg(2 * qx, 2 * qy, 2 * qz, 4, sd + 500, gain) - 1.0)
-        g_b = m * (FILL * lumps + base**GAS_POW * (0.3 + 2.0 * ridge**3))
-        g_l = g_b * dep / length
+        mat = FILL * lumps + base**GAS_POW * (0.3 + 2.0 * ridge**3)
+        cosb = (v0 * blob_dir[0] + v1 * blob_dir[1] + v2 * blob_dir[2]) / max(rho, 1e-300)
+        if cosb > cc1:
+            zc = min(max((cc0 - cosb) / max(cc0 - cc1, 1e-12), 0.0), 1.0)
+            m *= zc * zc * (3.0 - 2.0 * zc)
+        tube = 0.0
+        radius = 1.0
+        if arm_pts.shape[0] > 0:
+            d_best = math.inf
+            s_best = 0.0
+            for k in range(arm_pts.shape[0] - 1):
+                a0, a1, a2 = arm_pts[k, 0], arm_pts[k, 1], arm_pts[k, 2]
+                e0 = arm_pts[k + 1, 0] - a0
+                e1 = arm_pts[k + 1, 1] - a1
+                e2 = arm_pts[k + 1, 2] - a2
+                ee = e0 * e0 + e1 * e1 + e2 * e2
+                t = ((x[i, 0] - a0) * e0 + (x[i, 1] - a1) * e1 + (x[i, 2] - a2) * e2) / ee
+                t = min(max(t, 0.0), 1.0)
+                f0 = x[i, 0] - (a0 + t * e0)
+                f1 = x[i, 1] - (a1 + t * e1)
+                f2 = x[i, 2] - (a2 + t * e2)
+                d = math.sqrt(f0 * f0 + f1 * f1 + f2 * f2)
+                if d < d_best:
+                    d_best = d
+                    s_best = arm_s[k] + t * (arm_s[k + 1] - arm_s[k])
+            radius = r_root + (r_tip - r_root) * s_best**0.7
+            if wobble > 0.0:
+                amp = 2.0 * wobble * radius
+                w0 = x[i, 0] + amp * (
+                    _fbm(px * WOB_F + 131.0, py * WOB_F + 131.0, pz * WOB_F + 131.0, 2, sd + 107)
+                    - 0.5
+                )
+                w1 = x[i, 1] + amp * (
+                    _fbm(px * WOB_F + 151.0, py * WOB_F + 151.0, pz * WOB_F + 151.0, 2, sd + 108)
+                    - 0.5
+                )
+                w2 = x[i, 2] + amp * (_fbm(px * WOB_F + 171.0, py * WOB_F + 171.0,
+                                           pz * WOB_F + 171.0, 2, sd + 109) - 0.5)  # fmt: skip
+                d_best = math.inf
+                for k in range(arm_pts.shape[0] - 1):
+                    a0, a1, a2 = arm_pts[k, 0], arm_pts[k, 1], arm_pts[k, 2]
+                    e0 = arm_pts[k + 1, 0] - a0
+                    e1 = arm_pts[k + 1, 1] - a1
+                    e2 = arm_pts[k + 1, 2] - a2
+                    t = ((w0 - a0) * e0 + (w1 - a1) * e1 + (w2 - a2) * e2) / (
+                        e0 * e0 + e1 * e1 + e2 * e2
+                    )
+                    t = min(max(t, 0.0), 1.0)
+                    f0, f1, f2 = w0 - (a0 + t * e0), w1 - (a1 + t * e1), w2 - (a2 + t * e2)
+                    d_best = min(d_best, math.sqrt(f0 * f0 + f1 * f1 + f2 * f2))
+            edge_n = _fbm(qx * EDGE_F + 5.0, qy * EDGE_F + 5.0, qz * EDGE_F + 5.0, 4, sd + 104)
+            tube = (_smooth((radius * (1.0 - EDGE_AMP / 2 + EDGE_AMP * edge_n) - d_best)
+                            / (0.35 * radius))
+                    * _smooth(s_best / ARM_FADE_IN) * arm_gain)  # fmt: skip
+        g_b = m * mat
+        g_l = g_b * dep / length + tube * (mat + ARM_FILL * lumps) / (ARM_COLUMN * radius)
         if arc > 0.0:
             st = _fbm(STREAK_ALONG * sarc, delta / tw_w * STREAK_PERP, 0.37 * zw, 4, sd + 1000)
             g_l += TRAIL_GAIN * tr * max(st - 0.25, 0.0) ** 1.5 * gw / (s_w * SQRT_2PI)
         e_l = KNOT_SCALE * knot * gk * lumps * (0.4 + 1.2 * ridge**2) / (s_k * SQRT_2PI)
         dk = _fbm(1.3 * qx + 51.0, 1.3 * qy + 51.0, 1.3 * qz + 51.0, 5, sd + 600)
-        k_l = dust * m * max(dk - DUST_CUT, 0.0) * dep / length
+        k_l = dust * max(dk - DUST_CUT, 0.0) * (m * dep / length + tube / (ARM_COLUMN * radius))
         tw = _fbm(0.4 * qx + 71.0, 0.4 * qy + 71.0, 0.4 * qz + 71.0, 2, sd + 700)
         w = min(max((tw - 0.5) / 0.15 + teal_bias, 0.0), 1.0)
         w = w * w * (3.0 - 2.0 * w) * core
@@ -341,9 +490,12 @@ def field_fast(x: np.ndarray, bcfg: BackdropConfig, vcfg: VolumeConfig) -> np.nd
     return _field_fast(np.ascontiguousarray(x, dtype=float), gm.eye, gm.blob, gm.rot,
                        gm.rho_blob, gm.stretch, gm.gain, gm.rho_f, gm.rho_b, gm.edge,
                        gm.length, gm.s_w, gm.s_k, gm.sig, gm.aspect, gm.ca, gm.sa, gm.ta,
-                       gm.tn, gm.arc, gm.tw_w, gm.knot,
+                       gm.tn, 0.0 if vcfg.arm else gm.arc, gm.tw_w, gm.knot,
                        float(bcfg.dust), float(bcfg.teal), float(bcfg.saturation),
-                       float(bcfg.knot_white), int(bcfg.seed), pink, teal)  # fmt: skip
+                       float(bcfg.knot_white), int(bcfg.seed), pink, teal, gm.arm_pts,
+                       gm.arm_s, gm.arm_lo, gm.arm_hi, float(vcfg.arm_r_root),
+                       float(vcfg.arm_r_tip), float(vcfg.arm_gain), gm.blob_dir,
+                       gm.cos_carve[0], gm.cos_carve[1], float(vcfg.arm_wobble))  # fmt: skip
 
 
 # --------------------------------------------------------------------------- the baked volume

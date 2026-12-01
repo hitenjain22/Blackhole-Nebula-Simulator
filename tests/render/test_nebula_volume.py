@@ -48,10 +48,21 @@ def _slab_points(n, seed):
     return pts
 
 
-def test_field_fast_matches_reference():
+VC_ARM = dataclasses.replace(VC, arm=1, arm_root=(34.0, -12.0, 1000 * K), arm_r_root=600 * K,
+                             arm_r_tip=110 * K, arm_bend=(0.0, 0.0, 200 * K), arm_wobble=0.4)  # fmt: skip
+
+
+@pytest.mark.parametrize("arm", [False, True])
+def test_field_fast_matches_reference(arm):
+    vc = VC_ARM if arm else VC
     x = _slab_points(4000, 1)
-    ref = NV.field_reference(x, BC, VC)
-    fast = NV.field_fast(x, BC, VC)
+    if arm:  # and points round the arm's axis
+        gm = NV.geometry(BC, vc)
+        rng = np.random.default_rng(11)
+        k = rng.integers(0, NV.ARM_K + 1, 1500)
+        x[-1500:] = gm.arm_pts[k] + rng.normal(size=(1500, 3)) * 400 * K
+    ref = NV.field_reference(x, BC, vc)
+    fast = NV.field_fast(x, BC, vc)
     check("nebula volume: field has light here", True, bool((ref[:, :3] @ LUMA > 0).mean() > 0.3))
     check("nebula volume: Numba field = NumPy reference (/ max)", 0.0,
           float(np.abs(fast - ref).max() / np.abs(ref).max()), atol=1e-12)  # fmt: skip
@@ -305,3 +316,21 @@ def test_neb_tint_setting():
     want = to_uint8(srgb_encode(np.clip(tone.to_gamut(tone.tone_map(lin)), 0.0, 1.0)))
     check("neb_tint: compose_colour = blue_grade toward the target", 0,
           int(np.abs(got.astype(int) - want.astype(int)).max()), atol=0)  # fmt: skip
+
+
+def test_arm_reaches_the_blob():
+    """The arm (Hiten 2026-11-30: the ball at the tip of a nebula arm): light all along its axis
+    from where it leaves the body to the blob; the body cut away round the blob's direction;
+    without the arm, the field is unchanged (arm = 0 is the default)."""
+    gm = NV.geometry(BC, VC_ARM)
+    on = NV.field_fast(gm.arm_pts[12:], BC, VC_ARM)  # past the fade-in at the root
+    check("arm: light all along its axis", True, bool(np.all(on[:, :3] @ LUMA > 0)))
+    off = NV.field_fast(gm.arm_pts[12:], BC, VC)
+    check("arm: it adds light there", True, bool(np.all(on[:, :3] @ LUMA > off[:, :3] @ LUMA)))
+    behind = gm.eye + (gm.rho_blob + 1500 * K) * gm.blob_dir  # in the slab, behind the blob
+    check("arm: the body behind the blob is cut away", 0.0,
+          float(NV.field_fast(behind[None], BC, VC_ARM)[0, :3] @ LUMA), atol=1e-12)  # fmt: skip
+    x = _slab_points(500, 3)
+    check("arm: arm = 0 leaves the field as before", 0.0, float(np.abs(
+        NV.field_fast(x, BC, dataclasses.replace(VC_ARM, arm=0)) - NV.field_fast(x, BC, VC)).max()),
+        atol=0)  # fmt: skip

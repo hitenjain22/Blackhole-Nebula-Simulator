@@ -196,7 +196,14 @@ NEBULA_VOLUME_SETTINGS = {"on": 1, "eye": [], "blob": [5000.0, 0.0, 0.0], "front
                           "depth": 4000.0, "edge": 600.0, "voxel": 24.0, "voxel_depth": 60.0,
                           "stretch": 1.5, "gain": 0.71, "clarity": 1.3, "drag": 0,
                           "drag_sigma": 300.0, "drag_fade": [1500.0, 4000.0],
-                          "drag_stop_day": 92.0}  # fmt: skip
+                          "drag_stop_day": 92.0, "arm": 0, "arm_root": [34.0, -12.0, 1000.0],
+                          "arm_bend": [0.0, 0.0, 0.0], "arm_r_root": 600.0, "arm_r_tip": 110.0,
+                          "arm_gain": 1.0, "arm_carve": 8.0, "knot_gain": 1.0,
+                          "arm_wobble": 0.0}  # fmt: skip
+# arm (Hiten 2026-11-30: the ball at the tip of a nebula arm reaching out): arm_root [az, elev,
+# distance behind the blob] (az, elev from the eye), arm_bend: control point offset, radii at the
+# root and tip, arm_gain: brightness, arm_carve (deg): the body cut away round the blob
+# (nebula_volume.VolumeConfig); knot_gain: the painted knot's glow round the blob x this.
 DISC_SETTINGS = {"r_in": None, "edge": [40.0, 60.0], "r_ref": 50.0, "taper": [35.0, 50.0],
                  "smooth_days": 10.0, "spacing": 0.6, "stripes": 0.35, "seed": 7,
                  "temperature": 1.0, "density": 1.0, "t_stripes": 0.0,
