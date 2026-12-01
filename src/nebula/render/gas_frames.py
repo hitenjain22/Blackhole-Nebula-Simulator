@@ -75,8 +75,8 @@ def blue_grade_target() -> np.ndarray:
 
 def compose_colour(picture: np.ndarray, exposure: Exposure, points=None,
                    point_exposure: float = 0.0, saturation: float = 1.0, agx: int = 0,
-                   punchy: float = 0.0, bloom: float = 0.0,
-                   blue: float = 0.0) -> np.ndarray:  # fmt: skip
+                   punchy: float = 0.0, bloom: float = 0.0, blue: float = 0.0,
+                   neb_tint: float = 0.0, neb_tint_rgb=None) -> np.ndarray:  # fmt: skip
     """Phase 9 GPU picture (H, W, 8) = (X, Y, Z, bolometric, T x star RGB, 0) -> uint8 sRGB.
     ``points``: (H, W, 3) pinpoint-star radiance (render/point_stars.py), added to the cube's
     sky (then the Milky Way band only) before the stars' tone curve, at ``point_exposure``.
@@ -89,7 +89,10 @@ def compose_colour(picture: np.ndarray, exposure: Exposure, points=None,
     Round 7 (render/tone.py; labelled look, DECISIONS 2026-11-24): ``bloom`` > 0 adds the
     energy-conserving glow to the exposed gas light; ``agx`` 1 replaces the luminance curve and
     least desaturation with soft gamut compression + AgX (``punchy``: its Punchy look); ``blue``
-    grades the gas toward hot blue-white (BLUE_GRADE_K blackbody) at the same luminance."""
+    grades the gas toward hot blue-white (BLUE_GRADE_K blackbody) at the same luminance;
+    ``neb_tint`` grades it toward ``neb_tint_rgb`` (the nebula's own colour, linear sRGB of
+    luminance 1) the same way, before ``blue`` (DECISIONS 2026-11-30: the cloud looks like a
+    part of the nebula until it heats)."""
     from nebula.physics.colour import xyz_to_linear_srgb
     from nebula.render import tone
 
@@ -98,6 +101,10 @@ def compose_colour(picture: np.ndarray, exposure: Exposure, points=None,
         y = picture[..., 1:2]
         rgb = y + saturation * (rgb - y)
     lin = rgb * exposure.gas
+    if neb_tint > 0.0:
+        if neb_tint_rgb is None:
+            raise ValueError("neb_tint needs neb_tint_rgb")
+        lin = tone.blue_grade(lin, neb_tint, neb_tint_rgb)
     if blue > 0.0:
         lin = tone.blue_grade(lin, blue, blue_grade_target())
     if bloom > 0.0:

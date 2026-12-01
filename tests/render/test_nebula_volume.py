@@ -4,6 +4,7 @@ A miniature of the story's nebula (every length x K = 0.006: the eye at the open
 blob at the cloud's start) so the GPU test runs on a small grid; the field is scale-free (noise
 points FREQ R v / rho_blob), so the miniature is the same nebula."""
 
+import dataclasses
 import math
 
 import numpy as np
@@ -189,14 +190,27 @@ def _ring():
     return texture_from_fields(g, 2e-7 * prof, np.full(g.shape, 2.0e4), np.zeros((*g.shape, 3)))
 
 
-@pytest.mark.parametrize("spin", [0.0, 0.9])
-def test_gpu_matches_cpu(vol, spin):
+def _mini_drag(day):
+    """The miniature's cloud falling from the blob toward the hole (days 0-90) and its drag map
+    on ``day`` (render/nebula_drag.py, lengths x K)."""
+    from nebula.render import nebula_drag as ND
+
+    days = np.linspace(0.0, 90.0, 46)
+    s = (days / 90.0) ** 2
+    c = np.stack([K * (5000.0 - 3600.0 * s), K * 360.0 * np.sin(np.pi * s), K * 40.0 * s], axis=1)
+    cfg = ND.DragConfig(sigma=300 * K, fade_from=1500 * K, fade_to=4000 * K, stop_day=80.0)
+    return ND.build_map(ND.path_table(days, c, 90.0), day, cfg)
+
+
+@pytest.mark.parametrize("spin, drag", [(0.0, False), (0.9, False), (0.9, True)])
+def test_gpu_matches_cpu(vol, spin, drag):
     """gas_march.wgsl's NEB block against the CPU reference (march_segment, march_bent_ray's
     tail, finish_pixel) from the eye looking past the hole into the nebula: the finished
     nebula light, the gas XYZ and the transmission, at pixels with at least 1e-3 of the
     brightest, within 1e-3 of it (the float32 march's floor, as Phase 9 test 13). Without
     spin the raw light (no finish); with spin through the full finish (level, k1, k2 and the
-    clarity grade, the shader's neb_finish)."""
+    clarity grade, the shader's neb_finish). With drag: the nebula pulled out by a falling
+    cloud (render/nebula_drag.py; the shader's drag_source, drag_keep and finer steps)."""
     from nebula.physics import kerr as KP
 
     lam, cmf = load_cmf()
@@ -208,15 +222,16 @@ def test_gpu_matches_cpu(vol, spin):
         fin = NV.Finish(level=2.5, k1=0.05, k2=0.7, clarity=1.3)
     else:
         fin = NV.Finish(level=1.0, k1=1.0, k2=1.0, clarity=0.0)  # the raw light
+    dm = _mini_drag(60.0) if drag else None
     model = RelativisticBlackbody(kappa=1.0, r_cam=r_cam, log_t=lt, log_chroma=lc,
                                   opacity="thermal", spin=spin, f_cam=f_cam,
-                                  nebula=(vol, fin))  # fmt: skip
+                                  nebula=(vol, fin, dm))  # fmt: skip
     tex = _ring()
     scene = upload_scene([tex], model)
     pic, timings = render_gas(cam, scene, n_sub=1, out_mode=OUT_COLOUR_PICTURE, spin=spin)
     gas, _ = render_gas(cam, scene, n_sub=1, out_mode=OUT_COLOUR, spin=spin)
-    check(f"NEB spin {spin}: GPU values finite", True, bool(np.all(np.isfinite(pic))))
-    check(f"NEB spin {spin}: slowest tile < 1 s", True, timings.max < 1.0)
+    check(f"NEB spin {spin} drag {drag}: GPU values finite", True, bool(np.all(np.isfinite(pic))))
+    check(f"NEB spin {spin} drag {drag}: slowest tile < 1 s", True, timings.max < 1.0)
     pixels = [(i, j) for j in range(1, 28, 3) for i in range(1, 40, 3)]
     rows, cols = np.array([p[1] for p in pixels]), np.array([p[0] for p in pixels])
     cpu = render_reference_colour(cam, [tex], model, pixels=pixels, spin=spin)[rows, cols]
@@ -224,15 +239,69 @@ def test_gpu_matches_cpu(vol, spin):
     cpu_neb = cpu[:, 7:10]
     lum = cpu_neb @ LUMA
     sel = lum > 1e-3 * lum.max()
-    check(f"NEB spin {spin}: pixels with nebula light", True, bool(sel.sum() > 30))
+    check(f"NEB spin {spin} drag {drag}: pixels with nebula light", True, bool(sel.sum() > 30))
+    name = f"NEB spin {spin} drag {drag}"
     err = float(np.abs(gpu_neb - cpu_neb)[sel].max() / np.abs(cpu_neb).max())
-    check(f"NEB spin {spin}: nebula light GPU = CPU (/ brightest)", 0.0, err, atol=1e-3)
+    check(f"{name}: nebula light GPU = CPU (/ brightest)", 0.0, err, atol=1e-3)
+    if drag:  # the drag must change what this camera sees, or the comparison tests nothing
+        still = dataclasses.replace(model, nebula=(vol, fin, None))
+        cpu0 = render_reference_colour(cam, [tex], still, pixels=pixels, spin=spin)[rows, cols]
+        moved = float(np.abs(cpu0[:, 7:10] - cpu_neb).max() / np.abs(cpu_neb).max())
+        check(f"{name}: the drag changes the picture (> 5% of the brightest)", True, moved > 0.05)
     gxyz = gas.reshape(28, 40, 2, 4)[rows, cols, 0].astype(float)
     sel_g = cpu[:, 3] > 1e-3 * cpu[:, 3].max()
     err = float(np.abs(gxyz - cpu[:, :4])[sel_g].max() / np.abs(cpu[:, :4]).max())
-    check(f"NEB spin {spin}: gas XYZ + bolometric GPU = CPU (/ brightest)", 0.0, err, atol=1e-3)
+    check(
+        f"NEB spin {spin} drag {drag}: gas XYZ + bolometric GPU = CPU (/ brightest)",
+        0.0,
+        err,
+        atol=1e-3,
+    )
     gt = gas.reshape(28, 40, 2, 4)[rows, cols, 1, 0].astype(float)
-    check(f"NEB spin {spin}: transmission GPU = CPU", 0.0, float(np.abs(gt - cpu[:, 4]).max()),
-          atol=1e-3)  # fmt: skip
-    check(f"NEB spin {spin}: the nebula dims some rays (T < 0.99)", True,
+    err = float(np.abs(gt - cpu[:, 4]).max())
+    check(f"{name}: transmission GPU = CPU", 0.0, err, atol=1e-3)
+    check(f"NEB spin {spin} drag {drag}: the nebula dims some rays (T < 0.99)", True,
           bool((cpu[:, 4] < 0.99).sum() > 5))  # fmt: skip
+
+
+def test_colour_at_the_cloud_start(vol):
+    """neb_tint's target (DECISIONS 2026-11-30): the nebula's own finished colour round the
+    cloud's start, luminance 1, and pink (red over green, as the painting's hydrogen glow)."""
+    fin = NV.Finish(level=1.0, k1=0.02, k2=0.5, clarity=1.3)
+    rgb = NV.colour_at(vol, fin, VC.blob, 2.0 * K * 312.0)
+    check("neb_tint target: luminance 1", 1.0, float(rgb @ LUMA), rtol=1e-12)
+    check("neb_tint target: pink (R > 1.2 G, B > G)", True, bool(rgb[0] > 1.2 * rgb[1] and
+                                                                 rgb[2] > rgb[1]))  # fmt: skip
+
+
+def test_neb_tint_setting():
+    """neb_tint is a keyable display setting, checked 0-1, and compose_colour applies it as
+    tone.blue_grade toward its target."""
+    from nebula.render import tone
+    from nebula.render.director import (
+        DISPLAY_SETTINGS,
+        NEBULA_KEYABLE,
+        NEBULA_SETTINGS,
+        ShotError,
+        check_nebula,
+    )
+    from nebula.render.gas_frames import Exposure, compose_colour
+
+    check("neb_tint: a display setting", True, "neb_tint" in DISPLAY_SETTINGS)
+    check("neb_tint: keyable", True, "neb_tint" in NEBULA_KEYABLE)
+    with pytest.raises(ShotError):
+        check_nebula({**NEBULA_SETTINGS, "neb_tint": 1.5})
+    rng = np.random.default_rng(7)
+    pic = np.zeros((4, 5, 8), np.float32)
+    pic[..., :3] = rng.uniform(0.1, 1.0, (4, 5, 3))
+    target = np.array([1.6, 0.6, 1.4])
+    target = target / float(target @ LUMA)
+    exp = Exposure(2.0, 0.0)
+    got = compose_colour(pic, exp, neb_tint=0.7, neb_tint_rgb=target)
+    from nebula.physics.colour import xyz_to_linear_srgb
+    from nebula.render.frames import srgb_encode, to_uint8
+
+    lin = tone.blue_grade(xyz_to_linear_srgb(pic[..., :3]) * 2.0, 0.7, target)
+    want = to_uint8(srgb_encode(np.clip(tone.to_gamut(tone.tone_map(lin)), 0.0, 1.0)))
+    check("neb_tint: compose_colour = blue_grade toward the target", 0,
+          int(np.abs(got.astype(int) - want.astype(int)).max()), atol=0)  # fmt: skip

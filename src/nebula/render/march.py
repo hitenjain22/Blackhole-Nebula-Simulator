@@ -359,8 +359,8 @@ class RelativisticBlackbody:
     near_fade: float = 0.0
     cam_pos: tuple | None = None
     # the 3D backdrop nebula (render/nebula_volume.py; DECISIONS 2026-11-30): (Volume, Finish)
-    # in the render's frame, marched with the gas (march_segment, bent_rays.march_bent_ray);
-    # None = off
+    # or (Volume, Finish, DragMap | None) (render/nebula_drag.py) in the render's frame,
+    # marched with the gas (march_segment, bent_rays.march_bent_ray); None = off
     nebula: tuple | None = None
     relativistic = True
 
@@ -715,6 +715,7 @@ def march_segment(textures, model, a, b, intensity=0.0, transmission=1.0, curved
         from nebula.render import nebula_volume
 
         vol = model.nebula[0]
+        drag = model.nebula[2] if len(model.nebula) > 2 else None  # render/nebula_drag.py
         neb = np.asarray(neb, float)
     if rel and np.ndim(intensity) == 0:
         intensity = np.full(model.channels, float(intensity))
@@ -740,7 +741,7 @@ def march_segment(textures, model, a, b, intensity=0.0, transmission=1.0, curved
         ds = min(ds, STEP_FRACTION * cell_size(textures, p + ds * e))
         ds = min(ds, brick_step_limit(textures, p, e))
         if vol is not None:
-            ds = min(ds, nebula_volume.step_limit(vol, p))
+            ds = min(ds, nebula_volume.step_limit(vol, p, drag))
         mid = p + 0.5 * ds * e
         lr, lt = sample(textures, mid)
         r_mid = float(np.sqrt(mid @ mid))
@@ -767,7 +768,8 @@ def march_segment(textures, model, a, b, intensity=0.0, transmission=1.0, curved
             if dtau > 0.0:
                 intensity, transmission = transfer_step(intensity, transmission, src, dtau)
         if vol is not None:
-            neb, transmission = nebula_volume.nebula_step(vol, mid, ds, neb, transmission)
+            neb, transmission = nebula_volume.nebula_step(vol, mid, ds, neb, transmission,
+                                                          drag)  # fmt: skip
         if s <= s_disc < s + ds:
             hit = model.disc_source_and_tau(a + s_disc * e, e)
             if hit is not None and hit[1] > 0.0:

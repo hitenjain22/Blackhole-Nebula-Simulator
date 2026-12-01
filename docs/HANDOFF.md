@@ -23,6 +23,30 @@ exact after every step (what runs, what's uncommitted, what's next).
 
 ## 0. RESUME HERE (live status; update after every step)
 
+### 2026-11-30 night (Go Attack overnight; Hiten asleep)
+- Hiten's view of the 3D nebula clip: "better progress"; wants (1) bigger + more colourful
+  nebula, (2) the ball to BE part of the nebula, ripping/stretching off it, gooey not a snap,
+  (3) the ball in the nebula's colour until it heats/stretches, (4) NEW: the ball at the tip of
+  a nebula ARM reaching out (else "why does only the ball come and not the rest"), (5) previews'
+  stars were a blanket of dots. He liked the stretch stills ("fine for now, we'll make it more
+  natural over time").
+- Built (uncommitted until the suite passes): render/nebula_drag.py (divergence-free drag flow,
+  backward map, distance fade; tests/render/test_nebula_drag.py), NEB shader drag sampling
+  (binding 25), neb_tint display grade (keyable; target = nebula_volume.colour_at), [stars]
+  ref_height 1080 (preview stars = the final scaled down; test in test_point_stars.py).
+  Trial shot configs/shots/full_story_vol.toml: [nebula_volume] drag = 1, neb_tint keys
+  0.75 -> 0.4 (12 s) -> 0 (16 s). Stills: outputs/checks/stretch_and_tint_with_fixed_stars.png.
+- Budget (verified from the 9:05 pm email): "Nebula project: free credit usage" $300 since
+  Oct 18 reached 80% (~$240 spent, ~$60 left). Burn: nebula-sim-2 (R7) ~$8/day; 3 idle disks
+  ~$20/month. Plan agreed: let R7 finish (~$10, auto power-off), then no cloud work without a
+  cost estimate and Hiten's OK. Asked him (no answer yet): delete the old nebula-sim disk?
+  Do NOT delete anything without his yes (nebula-l4 VM/disk/bucket: never).
+- Crash 2026-11-30 21:48: WindowServer watchdog (display not ready 5.6 s) logged the session
+  out during a 4-thread Numba job right after the suite. Since then: NUMBA_NUM_THREADS=3, nice.
+  No source/shader edits while a render or the suite runs (the renderer re-reads the shader).
+- Overnight queue: suite -> commit -> nebula arm (ball at its tip) -> size/colour options ->
+  opening clip with arm + stretch + tint (every 2nd frame) -> R7 check -> notes.
+
 ### 2026-11-30 evening: 3D backdrop nebula (main, uncommitted until the suite passes)
 - Hiten judged the arm2 clip (branch nebula-arm-fixes, NOT merged, keep): the gas still does not
   come from the nebula. Approved restart: the painted nebula itself made 3D (DECISIONS

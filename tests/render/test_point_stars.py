@@ -226,3 +226,27 @@ def test_sized_fast_kernel_matches_reference():
     fast = gauss_stars(d, t, build_star_index(sd, rgb), 0.02 * theta_e)
     check("sized stars: pixels lit (reference)", True, bool((ref > 0).any(axis=-1).sum() > 300))
     check("sized stars: Numba = reference", ref, fast, rtol=1e-9, atol=1e-12 * ref.max())
+
+
+def test_preview_stars_look_like_the_final_scaled_down():
+    """[stars] ref_height (Hiten 2026-11-30): below it, a star's displayed light in a pixel
+    equals the mean over that pixel of a ref_height frame (the final scaled down); at and above
+    it, the full-size rule (display level `brightness` per star, any height)."""
+    from nebula.render.shot_render import star_display_omega
+
+    t = 0.35
+    full = star_display_omega(t, 1080, 1080)
+    check("preview stars: 1080 high = its own pixel", (2 * t / 1080) ** 2, full, rtol=1e-15)
+    check("preview stars: 2160 high = its own pixel (unchanged)", (2 * t / 2160) ** 2,
+          star_display_omega(t, 2160, 1080), rtol=1e-15)  # fmt: skip
+    # a 360-high preview pixel covers 3 x 3 pixels of the 1080 frame: the splat gives the star
+    # F / Omega_360 there, the 1080 frame F / Omega_1080 in one of the nine; displayed light
+    # = radiance x brightness x omega
+    f, b = 2.0, 1.5
+    om360 = (2 * t / 360) ** 2
+    preview = f / om360 * b * star_display_omega(t, 360, 1080)
+    final_mean = (f / full * b * full) / 9.0
+    check("preview stars: 360-high pixel = mean of the 1080 frame over it", final_mean, preview,
+          rtol=1e-12)  # fmt: skip
+    check("preview stars: ref_height 0 = the old rule", om360, star_display_omega(t, 360, 0),
+          rtol=1e-15)  # fmt: skip

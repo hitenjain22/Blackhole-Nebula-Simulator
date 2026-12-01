@@ -73,6 +73,8 @@ backdrop_brightness = 5.0
 # seen from the opening camera; its painted copy leaves the sky (nebula_volume.py)
 [nebula_volume]
 on = 1
+# the cloud drags the nebula out with it (gooey stretch, no snap; nebula_drag.py)
+drag = 1
 
 [nebula]
 # fade gas and disc near the camera (round 10; look cheat, DECISIONS 2026-11-27)
@@ -101,6 +103,7 @@ fade_power = 3.0
 # column): saturation 0.8 and less oxygen teal (teal_share 0.05, o3_teal 1.0) to 30 s
 [[nebula_keys]]
 t = 0
+neb_tint = 0.75  # the cloud in the nebula's own colour while cool (Hiten 2026-11-30)
 saturation = 0.8
 drama = 0.25
 blue = 0.0
@@ -114,8 +117,13 @@ o3_teal = 1.0
 # soft-glow looks back to 0.04 / 0.2 by 12 s (a lower gas gain is undone by auto exposure)
 [[nebula_keys]]
 t = 12
+neb_tint = 0.4
 bloom = 0.04
 scatter = 0.2
+
+[[nebula_keys]]
+t = 16
+neb_tint = 0.0  # heated near the hole: its own colours from here
 
 [[nebula_keys]]
 t = 36.5

@@ -60,8 +60,8 @@ def shader_source(colour: bool, kerr: bool = False, lines: bool = False,
     not; the Kerr shader uses binding 17 (spin and camera frame, kerr_rays.kerr_camera_bytes);
     the LINES shader (Phase 14 N1, colour only) bindings 18-20 (line_textures, line_params);
     the DISC shader (round 8 surface disc, colour only) bindings 21-22 (disc_table_texture,
-    disc_params_bytes); the NEB shader (the 3D backdrop nebula, colour only) bindings 23-24
-    (nebula_texture, nebula_params_bytes).
+    disc_params_bytes); the NEB shader (the 3D backdrop nebula, colour only) bindings 23-25
+    (nebula_texture, nebula_params_bytes, drag_texture).
     Each variant is compiled separately (a shader holding unused branches ran ~250x slower on
     the Iris Plus: AI_LOG 2026-11-17)."""
     flags = {"COLOUR": colour, "KERR": kerr, "LINES": lines, "DISC": disc, "NEB": neb}
@@ -296,7 +296,7 @@ class GpuScene:
     colour: bool = False
     lines: list | None = None  # Phase 14 N1: [CMF texture, line table texture, params buffer]
     disc: list | None = None  # round 8 surface disc: [table texture, params buffer]
-    neb: list | None = None  # the 3D backdrop nebula: [volume texture, params buffer]
+    neb: list | None = None  # the 3D backdrop nebula: [volume texture, params, drag map]
 
 
 def upload_scene(textures, model: GreyBlackbody | RelativisticBlackbody,
@@ -341,8 +341,10 @@ def upload_scene(textures, model: GreyBlackbody | RelativisticBlackbody,
     if getattr(model, "nebula", None) is not None:
         if not colour:
             raise ValueError("the 3D backdrop nebula needs the colour model")
-        vol, fin = model.nebula
-        neb = [_nebula_texture_cached(vol), uniform_buffer(nebula_params_bytes(vol, fin))]
+        vol, fin = model.nebula[:2]
+        drag = model.nebula[2] if len(model.nebula) > 2 else None
+        neb = [_nebula_texture_cached(vol), uniform_buffer(nebula_params_bytes(vol, fin, drag)),
+               drag_texture(drag)]  # fmt: skip
     return GpuScene(gpu, uniform_buffer(params), _lut_buffer(model), colour, lines, disc, neb)
 
 
@@ -394,10 +396,17 @@ def nebula_texture(vol) -> wgpu.GPUTexture:
     return t
 
 
-def nebula_params_bytes(vol, fin) -> bytes:
+def drag_texture(drag) -> wgpu.GPUTexture:
+    """Binding 25: the drag map (render/nebula_drag.DragMap) as an rgba32float 3D texture,
+    x0[k, j, i] at texel (i, j, k); one zero texel without one."""
+    return _upload4(None if drag is None else drag.x0)
+
+
+def nebula_params_bytes(vol, fin, drag=None) -> bytes:
     """Binding 24 (gas_march.wgsl NebParams): eye + scale, R's rows, lower faces + NEB_STEP,
-    voxel sizes + MACRO, the finish (level, k1, k2, clarity), dims + TAIL_MAX_STEPS."""
-    from nebula.render.nebula_volume import MACRO, NEB_STEP, TAIL_MAX_STEPS
+    voxel sizes + MACRO, the finish (level, k1, k2, clarity), dims + TAIL_MAX_STEPS, then the
+    drag map's lower node + spacing, its node counts + on, fade + DRAG_STEP_DIV."""
+    from nebula.render.nebula_volume import DRAG_STEP_DIV, MACRO, NEB_STEP, TAIL_MAX_STEPS
 
     rows = [
         [*vol.eye, vol.scale],
@@ -409,8 +418,16 @@ def nebula_params_bytes(vol, fin) -> bytes:
         [fin.level, fin.k1, fin.k2, fin.clarity],
     ]
     nx, ny, nr = vol.dims
+    if drag is None:
+        d_lo, d_n, d_fade = [0.0, 0.0, 0.0, 1.0], [1, 1, 1, 0], [0.0, 1.0, DRAG_STEP_DIV, 0.0]
+    else:
+        d_lo = [*drag.lo, drag.cell]
+        d_n = [*drag.dims, 1]
+        d_fade = [drag.fade_from, drag.fade_to, DRAG_STEP_DIV, 0.0]
     return (np.array(rows, np.float32).tobytes()
-            + np.array([nx, ny, nr, TAIL_MAX_STEPS], np.uint32).tobytes())  # fmt: skip
+            + np.array([nx, ny, nr, TAIL_MAX_STEPS], np.uint32).tobytes()
+            + np.array(d_lo, np.float32).tobytes() + np.array(d_n, np.uint32).tobytes()
+            + np.array(d_fade, np.float32).tobytes())  # fmt: skip
 
 
 def disc_table_texture(disc) -> wgpu.GPUTexture:
@@ -576,7 +593,8 @@ def render_gas(
                          disc=scene.disc is not None, neb=scene.neb is not None)  # fmt: skip
     if scene.neb is not None:
         extra += [{"binding": 23, "resource": scene.neb[0].create_view()},
-                  {"binding": 24, "resource": {"buffer": scene.neb[1]}}]  # fmt: skip
+                  {"binding": 24, "resource": {"buffer": scene.neb[1]}},
+                  {"binding": 25, "resource": scene.neb[2].create_view()}]  # fmt: skip
     if scene.disc is not None:
         extra += [{"binding": 21, "resource": scene.disc[0].create_view()},
                   {"binding": 22, "resource": {"buffer": scene.disc[1]}}]  # fmt: skip

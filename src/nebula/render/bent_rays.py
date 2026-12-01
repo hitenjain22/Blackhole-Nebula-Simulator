@@ -137,6 +137,7 @@ def _march_with_nebula(textures, model, pts, status, spin):
     from nebula.render import nebula_volume
 
     vol = model.nebula[0]
+    drag = model.nebula[2] if len(model.nebula) > 2 else None
     intensity, transmission, n, neb = 0.0, 1.0, 0, np.zeros(3)
     for a, b in zip(pts[:-1], pts[1:], strict=True):
         intensity, transmission, k, neb = march_segment(
@@ -151,7 +152,7 @@ def _march_with_nebula(textures, model, pts, status, spin):
         if len(nonzero):
             e = chords[nonzero[-1]] / np.linalg.norm(chords[nonzero[-1]])
             neb, transmission, _ = nebula_volume.march_tail(vol, pts[-1], e, neb, transmission,
-                                                            T_STOP)  # fmt: skip
+                                                            T_STOP, drag)  # fmt: skip
     return intensity, transmission, status, n, neb
 
 

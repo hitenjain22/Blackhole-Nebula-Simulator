@@ -64,6 +64,7 @@ from pathlib import Path
 import numpy as np
 from numba import njit, prange
 
+from nebula.render import nebula_drag
 from nebula.render.backdrop import (
     BODY_FREQ,
     BODY_HI,
@@ -363,6 +364,10 @@ PAD = MACRO  # empty voxels round the significant region (one macro cell)
 BOUND_FRACTION = 1e-3  # the box holds every point above this fraction of the peak j or alpha
 OCCUPIED_FRACTION = 1e-5  # a macro cell is occupied above this fraction of the peak
 NEB_STEP = 0.5  # march step inside occupied cells: this fraction of the smallest voxel side
+# inside the drag map's box (render/nebula_drag.py) the nebula is moved and stretched: no macro
+# skips there, and steps of NEB_STEP / DRAG_STEP_DIV voxels (stretching by the flow thins the
+# tail across it by up to ~4x)
+DRAG_STEP_DIV = 4.0
 TAIL_MAX_STEPS = 4096  # backstop for the march beyond the gas grid
 CACHE = Path(__file__).resolve().parents[3] / "outputs/cache/nebula_volume"
 
@@ -511,7 +516,7 @@ def sample(vol: Volume, p) -> np.ndarray:
     return out / vol.scale
 
 
-def step_limit(vol: Volume, p) -> float:
+def step_limit(vol: Volume, p, drag=None) -> float:
     """Longest march step from p that cannot skip the nebula's light: NEB_STEP voxels inside
     an occupied macro cell; half a macro cell in an empty one or beside the box (its PAD and
     the dilation keep that safe); and outside the box's depth range, the distance to it less
@@ -522,6 +527,8 @@ def step_limit(vol: Volume, p) -> float:
     r_lo, r_hi = vol.lo[2], vol.lo[2] + nr * vol.d[2]
     vox = min(vol.d[2], max(rho, r_lo) * min(vol.d[0], vol.d[1]))
     half_macro = 0.5 * MACRO * vox
+    if drag is not None and nebula_drag.inside(drag, p):
+        return NEB_STEP * vox / DRAG_STEP_DIV
     if rho < r_lo or rho > r_hi:  # stop half a voxel short of the shell: never on its face
         return max(r_lo - rho - 0.5 * vol.d[2], rho - r_hi - 0.5 * vol.d[2], half_macro)
     if not _inside(vol, u, v, w):
@@ -536,11 +543,21 @@ def one_minus_exp_over_x(x: float) -> float:
     return -math.expm1(-x) / x if x > 1e-6 else 1.0 - 0.5 * x
 
 
-def nebula_step(vol: Volume, mid, ds: float, neb, transmission: float):
+def sample_dragged(vol: Volume, p, drag=None) -> np.ndarray:
+    """sample at p, with the drag map (render/nebula_drag.py): the nebula sampled where the
+    material at p came from, times its fade."""
+    if drag is None:
+        return sample(vol, p)
+    q = nebula_drag.source(drag, p)
+    return sample(vol, q) * nebula_drag.keep(drag, p, q)
+
+
+def nebula_step(vol: Volume, mid, ds: float, neb, transmission: float, drag=None):
     """One step of the nebula's light (ds long, sampled at mid): (neb + T j ds (1 - e^-a) / a,
     T e^-a), a = alpha ds. The light of a thin slab with its own absorption (Rybicki & Lightman
-    1979 Eq. 1.30 with S = j / alpha); not physics: the painted nebula's glow."""
-    f = sample(vol, mid)
+    1979 Eq. 1.30 with S = j / alpha); not physics: the painted nebula's glow. ``drag``: the
+    nebula moved by the cloud (sample_dragged)."""
+    f = sample_dragged(vol, mid, drag)
     a = f[3] * ds
     if f[3] == 0.0 and not f[:3].any():
         return neb, transmission
@@ -563,7 +580,7 @@ def tail_range(vol: Volume, x0, e) -> tuple[float, float]:
     return (t_in, t_out) if t_out > t_in else (0.0, 0.0)
 
 
-def march_tail(vol: Volume, x0, e, neb, transmission: float, t_stop: float):
+def march_tail(vol: Volume, x0, e, neb, transmission: float, t_stop: float, drag=None):
     """The nebula beyond the gas grid: a straight march from x0 along the escaped ray's sky
     direction e (bending beyond r_max ~ 8,000 is < 2 / r_max rad), until it leaves the sphere
     of the box's far face, its light is gone (T < t_stop) or TAIL_MAX_STEPS."""
@@ -572,8 +589,8 @@ def march_tail(vol: Volume, x0, e, neb, transmission: float, t_stop: float):
     n = 0
     while t < t_out and transmission >= t_stop and n < TAIL_MAX_STEPS:
         p = np.asarray(x0, float) + t * e
-        ds = min(step_limit(vol, p), t_out - t)
-        neb, transmission = nebula_step(vol, p + 0.5 * ds * e, ds, neb, transmission)
+        ds = min(step_limit(vol, p, drag), t_out - t)
+        neb, transmission = nebula_step(vol, p + 0.5 * ds * e, ds, neb, transmission, drag)
         t += ds
         n += 1
     return neb, transmission, n
@@ -717,3 +734,19 @@ def _march_many(x0, dirs, data, macro, eye, rot, lo, d, scale, t_stop):
             t += ds
             k += 1
     return out
+
+
+def colour_at(vol: Volume, fin: Finish, centre, radius: float, n: int = 400) -> np.ndarray:
+    """The nebula's own colour round ``centre`` (render frame): the mean emission over n seeded
+    points in a ball of ``radius``, finished as on screen (finish_pixel: the clarity grade
+    strengthens its colour), as linear sRGB of luminance 1 (the target of gas_frames'
+    neb_tint)."""
+    rng = np.random.default_rng(20261130)
+    pts = rng.normal(size=(n, 3))
+    pts *= (radius * rng.random(n) ** (1.0 / 3.0) / np.linalg.norm(pts, axis=1))[:, None]
+    j = np.mean([sample(vol, np.asarray(centre, float) + q)[:3] for q in pts], axis=0)
+    rgb = finish_pixel(j, fin)
+    y = float(rgb @ LUMA)
+    if y <= 0.0:
+        raise ValueError("no nebula light round the cloud's start")
+    return rgb / y

@@ -481,9 +481,13 @@ struct NebParams {
     d: vec4<f32>,     // dX, dY, drho, MACRO
     fin: vec4<f32>,   // level, k1, k2, clarity (finish_pixel)
     n: vec4<u32>,     // nx, ny, nr, TAIL_MAX_STEPS
+    drag_lo: vec4<f32>,  // the drag map (render/nebula_drag.py): lower node xyz, node spacing
+    drag_n: vec4<u32>,   // nodes n0, n1, n2; 1 = on
+    drag_fade: vec4<f32>,  // fade_from, fade_to, DRAG_STEP_DIV, -
 };
 @group(0) @binding(23) var neb_tex: texture_3d<f32>;  // rgba16float (j RGB, alpha) x scale
 @group(0) @binding(24) var<uniform> nbp: NebParams;
+@group(0) @binding(25) var drag_tex: texture_3d<f32>;  // rgba32float: X0 xyz per node
 const NEB_MACRO_MIP: i32 = 3;  // nebula_volume.MACRO_MIP: the occupancy grid
 const CLEAR_GREY_F: f32 = 0.6;  // backdrop.CLEAR_GREY
 const CLEAR_POW_F: f32 = 0.8;   // backdrop.CLEAR_POW
@@ -535,11 +539,50 @@ fn neb_sample(u: vec3<f32>) -> vec4<f32> {  // nebula_volume.sample: per unit le
     return acc / nbp.eye.w;
 }
 
-fn neb_step(at: NebAt) -> f32 {  // nebula_volume.step_limit
+fn drag_inside(p: vec3<f32>) -> bool {  // nebula_drag.inside
+    if (nbp.drag_n.w == 0u) {
+        return false;
+    }
+    let f = (p - nbp.drag_lo.xyz) / nbp.drag_lo.w;
+    return all(f >= vec3<f32>(0.0)) && all(f <= vec3<f32>(nbp.drag_n.xyz) - vec3<f32>(1.0));
+}
+
+fn drag_source(p: vec3<f32>) -> vec3<f32> {  // nebula_drag.source
+    if (!drag_inside(p)) {
+        return p;
+    }
+    let f = (p - nbp.drag_lo.xyz) / nbp.drag_lo.w;
+    let i = min(vec3<i32>(f), vec3<i32>(nbp.drag_n.xyz) - vec3<i32>(2));
+    let t = f - vec3<f32>(i);
+    var acc = vec3<f32>(0.0);
+    for (var c = 0; c < 2; c++) {
+        let wc = select(1.0 - t.z, t.z, c == 1);
+        for (var b = 0; b < 2; b++) {
+            let wb = select(1.0 - t.y, t.y, b == 1);
+            for (var a = 0; a < 2; a++) {
+                let wa = select(1.0 - t.x, t.x, a == 1);
+                acc += wa * wb * wc * textureLoad(drag_tex, i + vec3<i32>(a, b, c), 0).xyz;
+            }
+        }
+    }
+    return acc;
+}
+
+fn drag_keep(p: vec3<f32>, q: vec3<f32>) -> f32 {  // nebula_drag.keep
+    let z = clamp((length(p - q) - nbp.drag_fade.x) / (nbp.drag_fade.y - nbp.drag_fade.x),
+                  0.0, 1.0);
+    return 1.0 - z * z * (3.0 - 2.0 * z);
+}
+
+fn neb_step(p: vec3<f32>) -> f32 {  // nebula_volume.step_limit
+    let at = neb_coords(p);
     let r_lo = nbp.lo.z;
     let r_hi = nbp.lo.z + f32(nbp.n.z) * nbp.d.z;
     let vox = min(nbp.d.z, max(at.rho, r_lo) * min(nbp.d.x, nbp.d.y));
     let half_macro = 0.5 * nbp.d.w * vox;
+    if (drag_inside(p)) {
+        return nbp.lo.w * vox / nbp.drag_fade.z;
+    }
     if (at.rho < r_lo || at.rho > r_hi) {  // half a voxel short of the shell's face
         return max(max(r_lo - at.rho - 0.5 * nbp.d.z, at.rho - r_hi - 0.5 * nbp.d.z), half_macro);
     }
@@ -554,7 +597,13 @@ fn neb_step(at: NebAt) -> f32 {  // nebula_volume.step_limit
 
 fn neb_add(mid: vec3<f32>, ds: f32, st_in: MarchState) -> MarchState {  // nebula_step
     var st = st_in;
-    let f = neb_sample(neb_coords(mid).u);
+    var f: vec4<f32>;
+    if (drag_inside(mid)) {  // nebula_volume.sample_dragged
+        let q = drag_source(mid);
+        f = neb_sample(neb_coords(q).u) * drag_keep(mid, q);
+    } else {
+        f = neb_sample(neb_coords(mid).u);
+    }
     if (any(f != vec4<f32>(0.0))) {
         let a = f.w * ds;
         st.neb += st.transmission * ds * one_minus_exp_over_x(a) * f.xyz;
@@ -582,7 +631,7 @@ fn neb_tail(x0: vec3<f32>, e: vec3<f32>, st_in: MarchState) -> MarchState {
             break;
         }
         let p = x0 + t * e;
-        let ds = min(neb_step(neb_coords(p)), t_out - t);
+        let ds = min(neb_step(p), t_out - t);
         st = neb_add(p + 0.5 * ds * e, ds, st);
         let t_next = t + ds;
         t = select(t_next, t + max(abs(t), 1.0) * 4.0e-7, t_next <= t);  // always move on
@@ -638,7 +687,7 @@ fn march_chord(a: vec3<f32>, b: vec3<f32>, st_in: MarchState) -> MarchState {
         ds = min(ds, frac * cell_size(p + ds * e));
         ds = min(ds, brick_step_limit(p, e));
         // #if NEB
-        ds = min(ds, neb_step(neb_coords(p)));
+        ds = min(ds, neb_step(p));
         // #endif
         let mid = p + 0.5 * ds * e;
         // #if COLOUR

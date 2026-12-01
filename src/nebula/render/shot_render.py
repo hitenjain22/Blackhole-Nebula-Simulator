@@ -195,6 +195,14 @@ def backdrop_config(stars: dict) -> BackdropConfig | None:
 LOOK_FADE_SETTINGS = ("haze_cut", "near_fade")  # [nebula] keys for the model (march.look_fade)
 
 
+def star_display_omega(tan_half_vfov: float, height: int, ref_height: int) -> float:
+    """The pixel solid angle the pinpoint stars' display level is set with: this frame's,
+    or below ``ref_height`` that of a ref_height frame (each star then looks as in that frame
+    scaled down: its light shared over the bigger pixel; [stars] ref_height)."""
+    h = max(int(height), int(ref_height))
+    return (2.0 * float(tan_half_vfov) / h) ** 2
+
+
 def line_look_knobs(nb: dict) -> dict:
     """march.LineLook keyword settings from merged [nebula] settings (the display-step ones
     left out; integer switches as int)."""
@@ -539,7 +547,8 @@ class ShotRenderer:
             model = dataclasses.replace(model, haze_cut=float(nb["haze_cut"]),
                                         near_fade=float(nb["near_fade"]), cam_pos=cam)  # fmt: skip
         if self.vol_on:  # the painted backdrop made 3D (render/nebula_volume.py)
-            model = dataclasses.replace(model, nebula=self.nebula_volume())
+            vol, fin = self.nebula_volume()
+            model = dataclasses.replace(model, nebula=(vol, fin, self.drag_map(i)))
         if self.colour:  # the round 8 surface disc of this frame's time ([disc] mode)
             disc = self.surface_disc(float(self.plan.sim_t[i]))
             if disc is not None:
@@ -572,12 +581,63 @@ class ShotRenderer:
             self._vol = (vol if self.rot is None else vol.turned(self.rot), fin)
         return self._vol
 
+    def drag_map(self, i: int):
+        """The nebula pulled out by the cloud at frame i (render/nebula_drag.py), or None
+        ([nebula_volume] drag = 0, or day 0). The cloud's path: its centre of mass at every
+        snapshot up to drag_stop_day (+ 2 days), computed once."""
+        from nebula.render import nebula_drag as ND
+
+        nv = {**NEBULA_VOLUME_SETTINGS, **self.shot.nebula_volume}
+        if not int(nv["drag"]):
+            return None
+        cfg = ND.DragConfig(sigma=float(nv["drag_sigma"]), fade_from=float(nv["drag_fade"][0]),
+                            fade_to=float(nv["drag_fade"][1]),
+                            stop_day=float(nv["drag_stop_day"]))  # fmt: skip
+        if getattr(self, "_drag_path", None) is None:
+            t_end = (cfg.stop_day + 2.0) * CODE_DAY
+            days, cs = [], []
+            for t, f in zip(self.timeline.times, self.timeline.paths, strict=True):
+                if t > t_end:
+                    break
+                days.append(t / CODE_DAY)
+                cs.append(np.load(f)["x"].astype(float).mean(axis=0))
+            self._drag_path = ND.path_table(np.array(days), np.array(cs), days[-1])
+        return ND.build_map(self._drag_path, float(self.plan.sim_t[i]) / CODE_DAY, cfg,
+                            rot=self.rot)  # fmt: skip
+
     def _display(self, i: int) -> dict:
         """compose_colour's display-step settings at frame i (director.DISPLAY_SETTINGS)."""
         nb = self._nebula(i)
+        tint = float(nb["neb_tint"])
         return {"saturation": float(nb["saturation"]), "agx": int(nb["agx"]),
                 "punchy": float(nb["punchy"]), "bloom": float(nb["bloom"]),
-                "blue": float(nb["blue"])}  # fmt: skip
+                "blue": float(nb["blue"]), "neb_tint": tint,
+                "neb_tint_rgb": self.tint_rgb() if tint > 0.0 else None}  # fmt: skip
+
+    def tint_rgb(self) -> np.ndarray:
+        """The neb_tint target (gas_frames.compose_colour): the 3D nebula's own colour within
+        its knot's width of the cloud's start (nebula_volume.colour_at), else the painted
+        backdrop's pink (backdrop.line_colours at its saturation), luminance 1."""
+        if getattr(self, "_tint", None) is None:
+            if self.vol_on:
+                from nebula.render import nebula_volume as NV
+
+                vol, fin = self.nebula_volume()
+                nv = {**NEBULA_VOLUME_SETTINGS, **self.shot.nebula_volume}
+                blob = np.asarray(nv["blob"], float)
+                if self.rot is not None:
+                    blob = self.rot @ blob
+                bc = backdrop_config(self.stars)
+                radius = np.radians(bc.knot_width_deg) * float(np.linalg.norm(blob - vol.eye))
+                self._tint = NV.colour_at(vol, fin, blob, radius)
+            else:
+                from nebula.render.backdrop import LUMA, line_colours
+
+                pink = line_colours()[0]
+                sat = float(self.stars["backdrop_saturation"])
+                rgb = 1.0 + sat * (pink - 1.0)
+                self._tint = rgb / float(rgb @ LUMA)
+        return self._tint
 
     def frame(self, i: int) -> np.ndarray:
         """uint8 sRGB frame i."""
@@ -591,9 +651,10 @@ class ShotRenderer:
             exp = Exposure(exp.gas, float(self.stars["band_exposure"]))
         if self.points:
             # an unlensed star of magnitude mag_ref shows at display level `brightness`, at
-            # any resolution or zoom: the splat gives it F / Omega_sky = F / Omega_pix
+            # any zoom: the splat gives it F / Omega_sky = F / Omega_pix
             cam = self.plan.camera(i, self.width, self.height)
-            omega_pix = (2.0 * cam.tan_half_vfov / self.height) ** 2
+            omega_pix = star_display_omega(cam.tan_half_vfov, self.height,
+                                           int(self.stars["ref_height"]))  # fmt: skip
             pic = self.picture(i)
             img = compose_colour(
                 pic[..., :8],

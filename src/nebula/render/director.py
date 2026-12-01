@@ -134,7 +134,12 @@ CHECK_OVERSAMPLE = 8
 # band_exposure: fixed exposure of the band (None: the automatic star exposure).
 # size_deg: each star's own size (Gaussian sigma on the sky, degrees; 0: exact points). Far below
 # a pixel it still shows as a point, but the hole's magnification stretches it into arcs.
+# ref_height (points; Hiten 2026-11-30: the stars of low-res previews were a blanket of dots):
+# below this frame height each star is shown as in a ref_height frame scaled down (its light
+# shared over the bigger pixel: display level x (H / ref_height)^2), so previews look like the
+# final; at ref_height and above, unchanged. 0 = off (every height as at full size).
 STAR_SETTINGS = {"mode": "cube", "n_stars": 100_000, "brightness": 1.0, "gamma": 1.0,
+                 "ref_height": 1080,
                  "mag_ref": 1.0, "band_exposure": None, "size_deg": 0.0,
                  "band_style": "classic", "band_colour": 1.0,
                  "band_palette": "warm", "backdrop": "none", "backdrop_brightness": 2.0,
@@ -184,9 +189,14 @@ GAS_SETTINGS = {"h_scale": 1.0, "shutter": 0.0, "blur_samples": 6, "ring_rays": 
 # voxel / voxel_depth: voxel sizes across / along the line of sight (GPU memory ~ 1 / voxel^2
 # voxel_depth: 24 / 60 is ~350 MB); stretch, gain: crispness (nebula_volume.VolumeConfig);
 # clarity: backdrop.clear_look strength for its light.
+# drag (Hiten 2026-11-30: the ball must be part of the nebula, stretching off it, gooey, no snap;
+# render/nebula_drag.py): the cloud drags the nebula out with it; drag_sigma: the flow's reach;
+# drag_fade [from, to]: material moved that far fades out; drag_stop_day: the flow stops.
 NEBULA_VOLUME_SETTINGS = {"on": 1, "eye": [], "blob": [5000.0, 0.0, 0.0], "front": 300.0,
                           "depth": 4000.0, "edge": 600.0, "voxel": 24.0, "voxel_depth": 60.0,
-                          "stretch": 1.5, "gain": 0.71, "clarity": 1.3}  # fmt: skip
+                          "stretch": 1.5, "gain": 0.71, "clarity": 1.3, "drag": 0,
+                          "drag_sigma": 300.0, "drag_fade": [1500.0, 4000.0],
+                          "drag_stop_day": 92.0}  # fmt: skip
 DISC_SETTINGS = {"r_in": None, "edge": [40.0, 60.0], "r_ref": 50.0, "taper": [35.0, 50.0],
                  "smooth_days": 10.0, "spacing": 0.6, "stripes": 0.35, "seed": 7,
                  "temperature": 1.0, "density": 1.0, "t_stripes": 0.0,
@@ -209,7 +219,11 @@ NEBULA_SETTINGS = {"gain": 1.0, "continuum_mix": 0.0, "x_h": 1.0, "x_o3": 0.03, 
                    "he1_ratio": 0.1, "scatter": 0.0, "n_ref": 0.0, "albedo": 0.0,
                    "av_max": 1.0, "drama": 0.0, "blue": 0.0, "tags": 0,
                    "tag_scale": 60.0, "haze_cut": 0.0, "near_fade": 0.0,
-                   "neb_gain": 0.0}  # fmt: skip
+                   "neb_gain": 0.0, "neb_tint": 0.0}  # fmt: skip
+# neb_tint 0-1 (Hiten 2026-11-30: the ball must look like a part of the nebula until it is
+# stretched and heated): the gas graded toward the 3D nebula's own colour where the cloud
+# starts (nebula_volume.colour_at; the painted pink without [nebula_volume]) at each pixel's
+# own luminance (tone.blue_grade); 0 = off. Keyable: fade it out as the cloud heats.
 # haze_cut [code density], near_fade [code length]: look cheats (march.look_fade; DECISIONS
 # 2026-11-27, Hiten "a tad bit less hazy"): gas thinner than haze_cut fades out (gone below a
 # tenth of it); gas and the surface disc fade out near the camera (gone within 0.4 near_fade,
@@ -222,7 +236,7 @@ NEBULA_SETTINGS = {"gain": 1.0, "continuum_mix": 0.0, "x_h": 1.0, "x_o3": 0.03, 
 # agx 0 = Phase 9's luminance filmic curve, 1 = round 7's soft gamut compression + AgX;
 # punchy 0-1 (AgX's Punchy look); bloom 0-0.5 (strength; Hiten/research start 0.04)
 # blue 0-1: display-step grade toward hot blue-white at the same brightness (colour arc's end)
-DISPLAY_SETTINGS = ("saturation", "agx", "punchy", "bloom", "blue")
+DISPLAY_SETTINGS = ("saturation", "agx", "punchy", "bloom", "blue", "neb_tint")
 # dust (A_V, mag; recipe 1): the emitter's own dust (march.LineLook)
 # variety, variety_scale: regional variety of the tags (march.LineLook; a preview of N4)
 # temperature, density: scale factors on the matched disc (look; inner_disc.disc_particles);
@@ -244,7 +258,7 @@ def check_nebula(nb: dict) -> None:
     valid (also used for each [[nebula_keys]] key)."""
     if not 0.0 <= float(nb["continuum_mix"]) <= 1.0:
         raise ShotError("[nebula]: continuum_mix must be 0-1")
-    for key in ("x_h", "x_o3", "x_ns"):
+    for key in ("x_h", "x_o3", "x_ns", "neb_tint"):
         if not 0.0 <= float(nb[key]) <= 1.0:
             raise ShotError(f"[nebula]: {key} must be 0-1")
     if min(float(nb[k]) for k in ("gain", "n_cap", "t_fade", "fade_power")) <= 0:
@@ -590,6 +604,8 @@ class Shot:
                 raise ShotError("[stars]: brightness and n_stars must be positive")
             if float(st["size_deg"]) < 0:
                 raise ShotError("[stars]: size_deg must be >= 0")
+            if int(st["ref_height"]) < 0:
+                raise ShotError("[stars]: ref_height must be >= 0 (0 = off)")
             if st["band_exposure"] is not None and float(st["band_exposure"]) <= 0:
                 raise ShotError("[stars]: band_exposure must be positive")
         if self.gas is not None:
