@@ -38,10 +38,12 @@ from nebula.render.director import Shot, _sample
 
 ROOT = Path(__file__).resolve().parents[1]
 CFG = dict(
-    centre=[12500.0, 3500.0, -600.0],  # the nebula's centre: beyond the blob from the hole
-    radii=[8000.0, 6500.0, 5500.0],  # its size (lumpy ellipsoid)
+    centre=[10295.0, -2162.0, 328.0],  # main lobe: right of the blob from the opening camera
+    radii=[4200.0, 4200.0, 3600.0],  # main lobe size (each lobe a lumpy ellipsoid)
+    lobes=5,  # extra lobes, placed away from the blob (a big irregular complex)
+    lobe_spread=1.1,  # how far out (x the main radius)
     lump=0.35,  # edge lumpiness (fraction of the radius)
-    star=[9500.0, -500.0, 800.0],  # the cluster: inside, toward the camera's side
+    star=None,  # the cluster (None: inside the main lobe, toward the opening camera)
     cavity=3200.0,  # the hollow its stars blew (radius, noisy)
     blob=[5000.0, 0.0, 0.0],
     scale=3000.0,  # base noise scale
@@ -69,7 +71,7 @@ def _sm(z):
 
 @njit(cache=True)
 def _density(x, y, z, cx, cy, cz, ra, rb, rc, lumpa, sx, sy, sz, cav, bx, by, bz, scale, sig, warp,
-             ar0, ar1, ahead, sd):  # fmt: skip
+             ar0, ar1, ahead, sd, lobes):  # fmt: skip
     """Density (units of the cloud's mean) at a world point: a lumpy ellipsoidal cloud complex,
     lognormal turbulence, a hollow round the cluster, an arm from the cloud's edge to the blob."""
     px, py, pz = x / scale, y / scale, z / scale
@@ -79,9 +81,14 @@ def _density(x, y, z, cx, cy, cz, ra, rb, rc, lumpa, sx, sy, sz, cav, bx, by, bz
     qx, qy, qz = px + wx, py + wy, pz + wz
     turb = _fbm(qx * 1.5, qy * 1.5, qz * 1.5, 6, sd + 5)
     lump = _fbm(qx * 0.5 + 5.0, qy * 0.5 + 5.0, qz * 0.5 + 5.0, 3, sd + 4)
-    ex, ey, ez = (x - cx) / ra, (y - cy) / rb, (z - cz) / rc
-    re = math.sqrt(ex * ex + ey * ey + ez * ez)
-    body = 1.0 - _sm((re - (1.0 - lumpa + 2.0 * lumpa * lump)) / 0.25)
+    body = 0.0
+    edge = 1.0 - lumpa + 2.0 * lumpa * lump
+    for k in range(lobes.shape[0]):  # lobe k: centre (0-2), radii (3-5)
+        ex = (x - lobes[k, 0]) / lobes[k, 3]
+        ey = (y - lobes[k, 1]) / lobes[k, 4]
+        ez = (z - lobes[k, 2]) / lobes[k, 5]
+        re = math.sqrt(ex * ex + ey * ey + ez * ez)
+        body = max(body, 1.0 - _sm((re - edge) / 0.25))
     dx, dy, dz = x - sx, y - sy, z - sz
     rs = math.sqrt(dx * dx + dy * dy + dz * dz)
     hollow = _sm((rs - cav * (0.75 + 0.5 * lump)) / (0.35 * cav))
@@ -177,15 +184,31 @@ def main():
     cfg = {**CFG, **(json.loads(sys.argv[2]) if len(sys.argv) > 2 else {})}
     out = sys.argv[1]
     t0 = time.time()
-    star, blob = np.array(cfg["star"]), np.array(cfg["blob"])
+    blob = np.array(cfg["blob"])
+    cen, rad3 = np.array(cfg["centre"]), np.array(cfg["radii"])
+    shot0 = Shot.load(ROOT / "configs/shots/full_story_vol.toml")
+    eye = _sample(shot0, np.array([0.0]), {})[1][0]
+    to_eye = (eye - cen) / np.linalg.norm(eye - cen)
+    star = (np.array(cfg["star"]) if cfg["star"] is not None
+            else cen + 0.35 * rad3.mean() * to_eye)  # fmt: skip
+    away = (cen - blob) / np.linalg.norm(cen - blob)
+    rng = np.random.default_rng(int(cfg["seed"]))
+    lobes = [np.r_[cen, rad3]]
+    for _ in range(int(cfg["lobes"])):
+        rnd = rng.normal(size=3)
+        rnd -= (rnd @ away) * away
+        off = away * rng.uniform(0.4, 1.0) + 0.9 * rnd / np.linalg.norm(rnd) * rng.uniform(0.3, 1.0)
+        c = cen + cfg["lobe_spread"] * rad3.mean() * off
+        lobes.append(np.r_[c, rad3 * rng.uniform(0.6, 1.1, 3)])
+    lobes = np.array(lobes)
     nn = int(cfg["grid"])
     half = float(cfg["box_half"])  # the nebula and the blob
-    lo = 0.5 * (np.array(cfg["centre"]) + blob) + np.array([1500.0, 0.0, 0.0]) - half
+    lo = 0.5 * (lobes[:, :3].min(0) + lobes[:, :3].max(0)) - half
     h = 2 * half / nn
-    cen, rad3 = np.array(cfg["centre"]), np.array(cfg["radii"])
     args = (cen[0], cen[1], cen[2], rad3[0], rad3[1], rad3[2], cfg["lump"], star[0], star[1],
             star[2], cfg["cavity"], blob[0], blob[1], blob[2], cfg["scale"], cfg["sigma_ln"],
-            cfg["warp"], cfg["arm_r0"], cfg["arm_r1"], cfg["arm_head"], int(cfg["seed"]))  # fmt: skip
+            cfg["warp"], cfg["arm_r0"], cfg["arm_r1"], cfg["arm_head"], int(cfg["seed"]),
+            lobes)  # fmt: skip
     dens = _density_grid(lo, h, nn, args)
     col, dcol = _light(dens, lo, h, star[0], star[1], star[2], 160)
     print("density + light", round(time.time() - t0, 1), "s", flush=True)

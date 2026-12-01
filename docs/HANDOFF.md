@@ -23,7 +23,7 @@ exact after every step (what runs, what's uncommitted, what's next).
 
 ## 0. RESUME HERE (live status; update after every step)
 
-### SNAPSHOT 2026-12-01 13:55 PST (Tuesday). Read all of this before doing anything.
+### SNAPSHOT 2026-12-01 14:45 PST (Tuesday). Read all of this before doing anything.
 
 **What Hiten asked last (2026-12-01 ~12:40):** keep this file SUPER accurate and in depth (he may
 run out of weekly usage and switch accounts; the next session must continue as if nothing
@@ -54,6 +54,21 @@ far too strong (teal haze) -> scatter 0.12; (3) log U at the wall -3.3 keeps tea
 (4) the prototype grid (~170 units) is too coarse to show the pillar (radius 220 at its head).
 Next iteration ideas: composition (shell limb in view), thinner lit skin, finer prototype grid
 round the pillar, then show Hiten.
+**Hiten 2026-12-01 ~14:00 (correction):** "have a big nebula, but don't have it near the black
+hole ... if it's near or around it then it doesn't make sense why isn't the rest of it falling
+in. Have it like how it was before where there was the arm reaching out"; "fix the colors, the
+compositions, the grading, everything ... step by step is fine, just do it properly". So: the
+star-blown shell round the hole (proto_1) is REJECTED. New layout (proto script now): a big
+irregular cloud complex of lobes placed beyond and to the side of the blob as seen from the
+opening camera (main lobe centre (10295, -2162, 328): az 22, elev -10 from the eye, depth ~11,900;
+radii 4200/4200/3600; 5 extra lobes away from the blob), an embedded cluster in a hollow inside
+the main lobe on the camera's side (glowing cavity seen from the opening), and a short arm from
+the main lobe's surface to the blob (blob at ellipsoid radius 1.36: arm ~1,500 long). Result
+outputs/checks/nebula_v2_proto_2.png: composition right (nebula on the right, short arm reaching
+left, ball at its tip, empty space to the hole; cameras stay >= 2.19 ellipsoid radii away);
+still too small in frame (most of it off to the right), blurry (prototype grid ~135 units), blob-
+like shapes. Next: bigger and spread up/down in the frame, then colours/grading, then detail
+(curl-noise wisps, fine level), then the production module.
 
 **Hiten's verdicts so far, in order (so you know what he likes):**
 1. Painted backdrop nebula (sky, at infinity): the blob never comes out of it ("our whole problem
@@ -78,7 +93,7 @@ scripts/nebula_stills.py, scripts/nebula_views.py (moved from the session scratc
 Other branches: `nebula-arm-fixes` (Claude app's arm2 trial, keep), final-gpu-lock, old remotes.
 Last full suite: 561 passed, 29 deselected (~48 min) at 12c0f43.
 
-**Running now:** R7 on Google Cloud (nebula-sim-2). On the Mac: the full suite (started ~13:52, ~48 min; output to the session scratchpad suite_v2.log; if lost, just rerun `NUMBA_NUM_THREADS=3 nice -n 5 uv run pytest -q`), then commit physics/photoionization.py + tests + scripts/proto_nebula_hii.py.
+**Running now:** R7 on Google Cloud (nebula-sim-2). Nothing on the Mac. Last suite: 567 passed (13:52-14:26); committed c9202d2 (physics/photoionization.py + tests + proto script).
 
 **R7 (the new production simulation):** folder `~/runs_ph/R7_spin30_mach2_100k` on VM
 `nebula-sim-2` (us-central1-b, c4d-highcpu-8, ~$8/day). 100,027 particles, cloud radius 60,
