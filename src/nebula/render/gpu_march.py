@@ -51,7 +51,7 @@ GREY_MODES = (OUT_DIAGNOSTIC, OUT_PICTURE)  # the sky-direction modes work with 
 
 
 def shader_source(colour: bool, kerr: bool = False, lines: bool = False,
-                  disc: bool = False) -> str:  # fmt: skip
+                  disc: bool = False, neb: bool = False) -> str:  # fmt: skip
     """The gas shader with one branch of each "// #if COLOUR" and "// #if KERR" block kept
     (grey or colour; non-spinning or spinning hole). Blocks may nest.
 
@@ -60,10 +60,11 @@ def shader_source(colour: bool, kerr: bool = False, lines: bool = False,
     not; the Kerr shader uses binding 17 (spin and camera frame, kerr_rays.kerr_camera_bytes);
     the LINES shader (Phase 14 N1, colour only) bindings 18-20 (line_textures, line_params);
     the DISC shader (round 8 surface disc, colour only) bindings 21-22 (disc_table_texture,
-    disc_params_bytes).
+    disc_params_bytes); the NEB shader (the 3D backdrop nebula, colour only) bindings 23-24
+    (nebula_texture, nebula_params_bytes).
     Each variant is compiled separately (a shader holding unused branches ran ~250x slower on
     the Iris Plus: AI_LOG 2026-11-17)."""
-    flags = {"COLOUR": colour, "KERR": kerr, "LINES": lines, "DISC": disc}
+    flags = {"COLOUR": colour, "KERR": kerr, "LINES": lines, "DISC": disc, "NEB": neb}
     out, stack = [], []  # stack of (flag value, in the else branch)
     for line in load_shader(*SHADER).splitlines():
         tag = line.strip()
@@ -295,6 +296,7 @@ class GpuScene:
     colour: bool = False
     lines: list | None = None  # Phase 14 N1: [CMF texture, line table texture, params buffer]
     disc: list | None = None  # round 8 surface disc: [table texture, params buffer]
+    neb: list | None = None  # the 3D backdrop nebula: [volume texture, params buffer]
 
 
 def upload_scene(textures, model: GreyBlackbody | RelativisticBlackbody,
@@ -335,7 +337,80 @@ def upload_scene(textures, model: GreyBlackbody | RelativisticBlackbody,
     disc = None
     if colour and getattr(model, "disc", None) is not None:
         disc = [disc_table_texture(model.disc), uniform_buffer(disc_params_bytes(model.disc))]
-    return GpuScene(gpu, uniform_buffer(params), _lut_buffer(model), colour, lines, disc)
+    neb = None
+    if getattr(model, "nebula", None) is not None:
+        if not colour:
+            raise ValueError("the 3D backdrop nebula needs the colour model")
+        vol, fin = model.nebula
+        neb = [_nebula_texture_cached(vol), uniform_buffer(nebula_params_bytes(vol, fin))]
+    return GpuScene(gpu, uniform_buffer(params), _lut_buffer(model), colour, lines, disc, neb)
+
+
+_NEB_TEXTURE: list = []  # [(volume data array, texture)]: the last upload, reused
+
+
+def _nebula_texture_cached(vol) -> wgpu.GPUTexture:
+    """nebula_texture, uploaded once per volume (every frame uploads its scene; the volume is
+    ~350 MB and the same for the whole shot; a turned volume shares its data array)."""
+    if _NEB_TEXTURE and _NEB_TEXTURE[0][0] is vol.data:
+        return _NEB_TEXTURE[0][1]
+    _NEB_TEXTURE.clear()  # let the previous texture go before the next upload
+    t = nebula_texture(vol)
+    _NEB_TEXTURE.append((vol.data, t))
+    return t
+
+
+def nebula_texture(vol) -> wgpu.GPUTexture:
+    """Binding 23: the 3D nebula's volume (render/nebula_volume.Volume) as an rgba16float 3D
+    texture, data[k, j, i] at texel (i, j, k); mip level MACRO_MIP holds its occupancy grid in
+    r (levels between are unused, left zero)."""
+    from nebula.render.nebula_volume import MACRO_MIP
+
+    nr, ny, nx = vol.data.shape[:3]
+    device = get_device()
+    t = device.create_texture(
+        size=(nx, ny, nr),
+        dimension="3d",
+        format=wgpu.TextureFormat.rgba16float,
+        usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST,
+        mip_level_count=MACRO_MIP + 1,
+    )
+    for k in range(nr):  # one depth slice per write (a single 350 MB write is avoided)
+        device.queue.write_texture(
+            {"texture": t, "mip_level": 0, "origin": (0, 0, k)},
+            np.ascontiguousarray(vol.data[k], dtype=np.float16).tobytes(),
+            {"bytes_per_row": nx * 8, "rows_per_image": ny},
+            (nx, ny, 1),
+        )
+    mr, my, mx = vol.macro.shape
+    occ = np.zeros((mr, my, mx, 4), np.float16)
+    occ[..., 0] = vol.macro
+    device.queue.write_texture(
+        {"texture": t, "mip_level": MACRO_MIP},
+        occ.tobytes(),
+        {"bytes_per_row": mx * 8, "rows_per_image": my},
+        (mx, my, mr),
+    )
+    return t
+
+
+def nebula_params_bytes(vol, fin) -> bytes:
+    """Binding 24 (gas_march.wgsl NebParams): eye + scale, R's rows, lower faces + NEB_STEP,
+    voxel sizes + MACRO, the finish (level, k1, k2, clarity), dims + TAIL_MAX_STEPS."""
+    from nebula.render.nebula_volume import MACRO, NEB_STEP, TAIL_MAX_STEPS
+
+    rows = [
+        [*vol.eye, vol.scale],
+        [*vol.rot[0], 0.0],
+        [*vol.rot[1], 0.0],
+        [*vol.rot[2], 0.0],
+        [*vol.lo, NEB_STEP],
+        [*vol.d, float(MACRO)],
+        [fin.level, fin.k1, fin.k2, fin.clarity],
+    ]
+    nx, ny, nr = vol.dims
+    return (np.array(rows, np.float32).tobytes()
+            + np.array([nx, ny, nr, TAIL_MAX_STEPS], np.uint32).tobytes())  # fmt: skip
 
 
 def disc_table_texture(disc) -> wgpu.GPUTexture:
@@ -498,7 +573,10 @@ def render_gas(
     extra.extend(sky.entries(7))
     k = 2 if out_mode in COLOUR_MODES else 1
     code = shader_source(scene.colour, kerr=spin > 0.0, lines=scene.lines is not None,
-                         disc=scene.disc is not None)  # fmt: skip
+                         disc=scene.disc is not None, neb=scene.neb is not None)  # fmt: skip
+    if scene.neb is not None:
+        extra += [{"binding": 23, "resource": scene.neb[0].create_view()},
+                  {"binding": 24, "resource": {"buffer": scene.neb[1]}}]  # fmt: skip
     if scene.disc is not None:
         extra += [{"binding": 21, "resource": scene.disc[0].create_view()},
                   {"binding": 22, "resource": {"buffer": scene.disc[1]}}]  # fmt: skip

@@ -27,6 +27,7 @@ from nebula.render.director import (
     DISPLAY_SETTINGS,
     GAS_SETTINGS,
     NEBULA_SETTINGS,
+    NEBULA_VOLUME_SETTINGS,
     STAR_SETTINGS,
     FramePlan,
     Shot,
@@ -74,6 +75,7 @@ from nebula.render.snapshot_scene import inside_boxes, run_eos_and_mass, texture
 from nebula.render.spin_frame import rotate_camera, world_to_hole
 from nebula.render.starfield import (
     StarFieldConfig,
+    backdrop_level,
     build_cube_map,
     generate_stars,
     placeholder_blackbody_rgb,
@@ -228,6 +230,10 @@ class ShotRenderer:
         # tilted spin: every frame is rendered in the hole's frame (render/spin_frame.py)
         self.rot = world_to_hole(shot.spin_tilt, shot.spin_phi) if shot.spin_tilt else None
         self.points = self.stars["mode"] == "points"
+        nv = shot.nebula_volume
+        # the painted backdrop made 3D (render/nebula_volume.py): its painted copy leaves the sky
+        self.vol_on = bool(self.colour and nv is not None
+                           and int({**NEBULA_VOLUME_SETTINGS, **nv}["on"]))  # fmt: skip
         cfg = StarFieldConfig(n_stars=int(self.stars["n_stars"]), cube_stars=not self.points,
                               band_style=str(self.stars["band_style"]),
                               band_colour_amount=float(self.stars["band_colour"]),
@@ -237,6 +243,9 @@ class ShotRenderer:
                                   self.stars["backdrop_brightness"]),
                               rotation=None if self.rot is None
                               else tuple(map(tuple, self.rot)))  # fmt: skip
+        self._sky_level = backdrop_level(cfg) if self.vol_on else 0.0
+        if self.vol_on:
+            cfg = dataclasses.replace(cfg, backdrop=None)
         self.sky = sky if sky is not None else upload_cube_map(build_cube_map(cfg))
         if self.points:  # pinpoint stars: the same catalogue, drawn through the lens map
             st = generate_stars(cfg)
@@ -255,6 +264,7 @@ class ShotRenderer:
         self._tags_on = bool(self.colour and shot.nebula is not None and int(nb["tags"]))
         self.easer = JunctionEaser(shot.sources, timeline, load_snap)  # joins between runs
         self._neb = None  # the 3D nebula's (box, cached deposit), built on the first frame
+        self._vol = None  # the 3D backdrop nebula's (Volume, Finish), built on the first frame
         self.base = None
         self.adapt = np.zeros(len(plan.video_t))  # automatic exposure stops (adapt_exposure)
 
@@ -528,6 +538,8 @@ class ShotRenderer:
             cam = tuple(float(v) for v in pos)
             model = dataclasses.replace(model, haze_cut=float(nb["haze_cut"]),
                                         near_fade=float(nb["near_fade"]), cam_pos=cam)  # fmt: skip
+        if self.vol_on:  # the painted backdrop made 3D (render/nebula_volume.py)
+            model = dataclasses.replace(model, nebula=self.nebula_volume())
         if self.colour:  # the round 8 surface disc of this frame's time ([disc] mode)
             disc = self.surface_disc(float(self.plan.sim_t[i]))
             if disc is not None:
@@ -536,6 +548,29 @@ class ShotRenderer:
                         disc.normal, float)))  # fmt: skip
                 model = dataclasses.replace(model, disc=disc)
         return model
+
+    def nebula_volume(self):
+        """(Volume in the render's frame, Finish) of the shot's [nebula_volume]: the painted
+        backdrop's recipe baked in 3D (cached on disk), seen from ``eye`` (default: the camera
+        at t = 0), finished to the painted backdrop's sky level (DECISIONS 2026-11-30)."""
+        if self._vol is None:
+            from nebula.render import nebula_volume as NV
+
+            nv = {**NEBULA_VOLUME_SETTINGS, **self.shot.nebula_volume}
+            eye = nv["eye"] or self.plan.position[0]
+            vcfg = NV.VolumeConfig(eye=tuple(float(v) for v in eye),
+                                   blob=tuple(float(v) for v in nv["blob"]),
+                                   front=float(nv["front"]), depth=float(nv["depth"]),
+                                   edge=float(nv["edge"]), voxel=float(nv["voxel"]),
+                                   voxel_depth=float(nv["voxel_depth"]),
+                                   stretch=float(nv["stretch"]), gain=float(nv["gain"]),
+                                   clarity=float(nv["clarity"]))  # fmt: skip
+            vol = NV.bake(backdrop_config(self.stars), vcfg)
+            fin = NV.finish_constants(vol, self._sky_level, vcfg.clarity)
+            print(f"  3D nebula: {vol.dims} voxels, {vol.data.nbytes / 1e6:.0f} MB, "
+                  f"k1 {fin.k1:.3g}, k2 {fin.k2:.3g}", flush=True)  # fmt: skip
+            self._vol = (vol if self.rot is None else vol.turned(self.rot), fin)
+        return self._vol
 
     def _display(self, i: int) -> dict:
         """compose_colour's display-step settings at frame i (director.DISPLAY_SETTINGS)."""

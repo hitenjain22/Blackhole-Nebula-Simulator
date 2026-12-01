@@ -176,6 +176,17 @@ GAS_SETTINGS = {"h_scale": 1.0, "shutter": 0.0, "blur_samples": 6, "ring_rays": 
 # measured edge gas; taper: [R0, R1] the disc fades out between (handing over to the torus);
 # smooth_days: full width of the time average of the feed; spacing: particle spacing in units
 # of the thickness H; stripes: amplitude of the ring stripes (0 = none); seed: stripe pattern.
+# [nebula_volume] (Hiten 2026-11-30: the gas must come out of the painted nebula itself;
+# render/nebula_volume.py, DECISIONS 2026-11-30): the painted backdrop's recipe ([stars]
+# backdrop_* settings) baked into a real 3D slab seen from ``eye`` (empty: this shot's camera at
+# t = 0, where the painting was designed from), the painted copy taken off the sky. front /
+# depth / edge: the slab in front of / behind the blob's start ``blob`` and its soft edge;
+# voxel / voxel_depth: voxel sizes across / along the line of sight (GPU memory ~ 1 / voxel^2
+# voxel_depth: 24 / 60 is ~350 MB); stretch, gain: crispness (nebula_volume.VolumeConfig);
+# clarity: backdrop.clear_look strength for its light.
+NEBULA_VOLUME_SETTINGS = {"on": 1, "eye": [], "blob": [5000.0, 0.0, 0.0], "front": 300.0,
+                          "depth": 4000.0, "edge": 600.0, "voxel": 24.0, "voxel_depth": 60.0,
+                          "stretch": 1.5, "gain": 0.71, "clarity": 1.3}  # fmt: skip
 DISC_SETTINGS = {"r_in": None, "edge": [40.0, 60.0], "r_ref": 50.0, "taper": [35.0, 50.0],
                  "smooth_days": 10.0, "spacing": 0.6, "stripes": 0.35, "seed": 7,
                  "temperature": 1.0, "density": 1.0, "t_stripes": 0.0,
@@ -421,6 +432,8 @@ class Shot:
     camera_speed: dict | None = None  # [camera_speed]: steady-speed window (camera_path.py)
     nebula_keys: list | None = None  # [[nebula_keys]]: colour settings over the video
     nebula3d: dict | None = None  # [nebula3d]: the real 3D nebula arm (render/nebula3d.py)
+    # [nebula_volume]: the painted backdrop made 3D (NEBULA_VOLUME_SETTINGS); None = off
+    nebula_volume: dict | None = None
 
     def disc_r_in(self) -> float:
         """The inner disc's inner edge: [disc] r_in, or the ISCO of the shot's spin."""
@@ -481,6 +494,7 @@ class Shot:
             camera_speed=d.get("camera_speed"),
             nebula_keys=d.get("nebula_keys"),
             nebula3d=d.get("nebula3d"),
+            nebula_volume=d.get("nebula_volume"),
         )  # fmt: skip
         shot.validate()
         return shot
@@ -518,6 +532,23 @@ class Shot:
             steps = self.bricks.get("dx_by_day", [])
             if any(len(st) != 2 or float(st[1]) <= 0 for st in steps):
                 raise ShotError("[bricks]: dx_by_day needs [day, positive value] pairs")
+        if self.nebula_volume is not None:
+            bad = set(self.nebula_volume) - set(NEBULA_VOLUME_SETTINGS)
+            if bad:
+                raise ShotError(f"[nebula_volume]: unknown settings {sorted(bad)}")
+            nv = {**NEBULA_VOLUME_SETTINGS, **self.nebula_volume}
+            if int(nv["on"]):
+                if self.colour != "true":
+                    raise ShotError('[nebula_volume] needs colour = "true"')
+                if {**STAR_SETTINGS, **(self.stars or {})}["backdrop"] == "none":
+                    raise ShotError(
+                        '[nebula_volume] needs [stars] backdrop = "nebula" (its recipe)'
+                    )
+                if len(nv["eye"]) not in (0, 3) or len(nv["blob"]) != 3:
+                    raise ShotError("[nebula_volume]: eye = [] or [x, y, z]; blob = [x, y, z]")
+                for key in ("depth", "edge", "voxel", "voxel_depth", "stretch", "gain"):
+                    if float(nv[key]) <= 0:
+                        raise ShotError(f"[nebula_volume]: {key} must be positive")
         if self.stars is not None:
             bad = set(self.stars) - set(STAR_SETTINGS)
             if bad:

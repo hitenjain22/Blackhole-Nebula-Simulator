@@ -358,6 +358,10 @@ class RelativisticBlackbody:
     haze_cut: float = 0.0
     near_fade: float = 0.0
     cam_pos: tuple | None = None
+    # the 3D backdrop nebula (render/nebula_volume.py; DECISIONS 2026-11-30): (Volume, Finish)
+    # in the render's frame, marched with the gas (march_segment, bent_rays.march_bent_ray);
+    # None = off
+    nebula: tuple | None = None
     relativistic = True
 
     def __post_init__(self):
@@ -688,8 +692,9 @@ KERR_F_MAX = 0.99  # spinning hole: gas only where f < this (static lapse > 0.1)
 
 
 def march_segment(textures, model, a, b, intensity=0.0, transmission=1.0, curved=False,
-                  spin: float = 0.0):  # fmt: skip
-    """March the straight segment a -> b (front to back) and return (I, T, n_steps).
+                  spin: float = 0.0, neb=None):  # fmt: skip
+    """March the straight segment a -> b (front to back) and return (I, T, n_steps), or with
+    ``neb`` (the 3D nebula's light so far, (3,); needs model.nebula) (I, T, n_steps, neb).
 
     Each sub-step is at most STEP_FRACTION x the local cell size at both its start and its
     end (cells shrink toward the hole), sampled at its midpoint. ``curved``: optical depth
@@ -699,8 +704,18 @@ def march_segment(textures, model, a, b, intensity=0.0, transmission=1.0, curved
     With a Phase 9 model (``model.relativistic``) the intensity is an array of
     ``model.channels`` (start it at zeros), and each step also samples the gas velocity and
     passes the step's direction to the model.
+
+    The 3D nebula (``neb`` given): each sub-step is also at most nebula_volume.step_limit at
+    its start, and after the step's gas the nebula's light and absorption are added
+    (nebula_volume.nebula_step at the same midpoint), before the surface disc.
     """
     rel = getattr(model, "relativistic", False)
+    vol = None
+    if neb is not None:
+        from nebula.render import nebula_volume
+
+        vol = model.nebula[0]
+        neb = np.asarray(neb, float)
     if rel and np.ndim(intensity) == 0:
         intensity = np.full(model.channels, float(intensity))
     a = np.asarray(a, float)
@@ -708,7 +723,7 @@ def march_segment(textures, model, a, b, intensity=0.0, transmission=1.0, curved
     seg = b - a
     length = float(np.sqrt(seg @ seg))
     if length == 0.0:
-        return intensity, transmission, 0
+        return (intensity, transmission, 0) if vol is None else (intensity, transmission, 0, neb)
     e = seg / length
     # round 8 surface disc: where this segment crosses the disc's plane (in its sub-step, after
     # that sub-step's gas; the shader does the same)
@@ -724,6 +739,8 @@ def march_segment(textures, model, a, b, intensity=0.0, transmission=1.0, curved
         ds = min(STEP_FRACTION * cell_size(textures, p), length - s)
         ds = min(ds, STEP_FRACTION * cell_size(textures, p + ds * e))
         ds = min(ds, brick_step_limit(textures, p, e))
+        if vol is not None:
+            ds = min(ds, nebula_volume.step_limit(vol, p))
         mid = p + 0.5 * ds * e
         lr, lt = sample(textures, mid)
         r_mid = float(np.sqrt(mid @ mid))
@@ -749,12 +766,16 @@ def march_segment(textures, model, a, b, intensity=0.0, transmission=1.0, curved
                 dtau = alpha * path
             if dtau > 0.0:
                 intensity, transmission = transfer_step(intensity, transmission, src, dtau)
+        if vol is not None:
+            neb, transmission = nebula_volume.nebula_step(vol, mid, ds, neb, transmission)
         if s <= s_disc < s + ds:
             hit = model.disc_source_and_tau(a + s_disc * e, e)
             if hit is not None and hit[1] > 0.0:
                 intensity, transmission = transfer_step(intensity, transmission, *hit)
         s += ds
         n += 1
+    if vol is not None:
+        return np.asarray(intensity, float), float(transmission), n, neb
     if rel:
         return np.asarray(intensity, float), float(transmission), n
     return float(intensity), float(transmission), n

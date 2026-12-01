@@ -23,6 +23,19 @@ exact after every step (what runs, what's uncommitted, what's next).
 
 ## 0. RESUME HERE (live status; update after every step)
 
+### 2026-11-30 evening: 3D backdrop nebula (main, uncommitted until the suite passes)
+- Hiten judged the arm2 clip (branch nebula-arm-fixes, NOT merged, keep): the gas still does not
+  come from the nebula. Approved restart: the painted nebula itself made 3D (DECISIONS
+  2026-11-30 "3D backdrop nebula"). Code: render/nebula_volume.py, gas_march.wgsl #if NEB
+  (bindings 23-24), gpu_march (cached upload), march.py/bent_rays.py (CPU reference + tail),
+  director [nebula_volume], starfield.backdrop_level, shot_render.nebula_volume. Tests:
+  tests/render/test_nebula_volume.py (11 pass incl. GPU vs CPU, spin 0 and 0.9).
+- Trial shot configs/shots/full_story_vol.toml (= full_story_slow + [nebula_volume] on;
+  full_story_slow untouched). First frame: outputs/checks/vol1_painted_vs_3d_t0.png. Clip
+  rendering: outputs/checks/clip_full_story_vol_vol1.mp4 (every 4th frame), frames live in
+  outputs/checks/frames_vol1/. Then: full suite, commit, show Hiten.
+- R7 running on nebula-sim-2 (launched 20:31 UTC; S1 done in 19 min; S2 the crash).
+
 ### 2026-11-30 midday (latest)
 - Overnight miss: the half-dt torque check died on a wrong file name, the waiter missed it, R7 did
   not launch, nebula-sim-2 idle ~11 h (AI_LOG). Rerun: residual halves with dt (ratio 1.98), so the

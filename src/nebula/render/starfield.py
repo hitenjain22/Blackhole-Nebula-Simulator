@@ -507,6 +507,15 @@ def _finish(faces: np.ndarray, total_flux: float) -> CubeMap:
     return CubeMap(faces, mips, float(scale), float(total_flux))
 
 
+def backdrop_level(cfg: StarFieldConfig, stars=None) -> float:
+    """The painted backdrop's sky level (its 99.5th-percentile radiance after normalization):
+    backdrop_brightness x the band's reference level (the 3D nebula, render/nebula_volume.py,
+    is finished to the same level)."""
+    stars = stars if stars is not None else generate_stars(cfg)
+    mean_radiance = stars.flux.sum() / (4 * np.pi) * BAND_REF_STARS / cfg.n_stars
+    return float(cfg.backdrop_brightness * cfg.band_brightness * mean_radiance)
+
+
 def build_cube_map(cfg: StarFieldConfig | None = None) -> CubeMap:
     """The procedural sky of ``cfg``: stars plus (optionally) the Milky Way band."""
     cfg = cfg or StarFieldConfig()
@@ -530,8 +539,7 @@ def build_cube_map(cfg: StarFieldConfig | None = None) -> CubeMap:
         for face in range(6):
             faces[face] += band_radiance(world_dirs(face, size), cfg, mean_radiance)
     if cfg.backdrop is not None:
-        mean_radiance = stars.flux.sum() / (4 * np.pi) * BAND_REF_STARS / cfg.n_stars
-        level = cfg.backdrop_brightness * cfg.band_brightness * mean_radiance
+        level = backdrop_level(cfg, stars)
         tag = "" if rot is None else "_rot" + hashlib.sha1(rot.tobytes()).hexdigest()[:12]
         faces += level * baked_faces(cfg.backdrop, size, world_dirs, texel_solid_angles, tag)
     return _finish(faces, stars.flux.sum())

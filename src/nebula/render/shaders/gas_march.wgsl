@@ -457,7 +457,155 @@ fn proper_length(dl: f32, dr: f32, r: f32) -> f32 {
 }
 
 // intensity: grey I in .x (Phase 8), or X, Y, Z, bolometric (Phase 9 colour mode)
-struct MarchState { intensity: vec4<f32>, transmission: f32, steps: u32 };
+struct MarchState {
+    intensity: vec4<f32>,
+    transmission: f32,
+    steps: u32,
+    // #if NEB
+    neb: vec3<f32>,  // the 3D nebula's own light (linear RGB, before the pixel finish)
+    // #endif
+};
+
+// #if NEB
+// The painted backdrop nebula made 3D (render/nebula_volume.py; DECISIONS 2026-11-30): a baked
+// volume in eye-centred coordinates (X, Y azimuthal-equidistant angles about the nebula's
+// centre direction, rho the distance from the eye), its glow integrated along every ray with
+// the gas (front to back) and its absorption dimming everything behind it. Mirrors
+// nebula_volume.coords, sample, step_limit, nebula_step, march_tail and finish_pixel.
+struct NebParams {
+    eye: vec4<f32>,   // eye xyz (render frame), scale (stored values / scale = per unit length)
+    rot0: vec4<f32>,  // rows of R: render frame -> the nebula's frame
+    rot1: vec4<f32>,
+    rot2: vec4<f32>,
+    lo: vec4<f32>,    // X0, Y0, rho0 (the box's lower faces), NEB_STEP
+    d: vec4<f32>,     // dX, dY, drho, MACRO
+    fin: vec4<f32>,   // level, k1, k2, clarity (finish_pixel)
+    n: vec4<u32>,     // nx, ny, nr, TAIL_MAX_STEPS
+};
+@group(0) @binding(23) var neb_tex: texture_3d<f32>;  // rgba16float (j RGB, alpha) x scale
+@group(0) @binding(24) var<uniform> nbp: NebParams;
+const NEB_MACRO_MIP: i32 = 3;  // nebula_volume.MACRO_MIP: the occupancy grid
+const CLEAR_GREY_F: f32 = 0.6;  // backdrop.CLEAR_GREY
+const CLEAR_POW_F: f32 = 0.8;   // backdrop.CLEAR_POW
+const LUMA709: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);  // backdrop.LUMA
+
+struct NebAt { u: vec3<f32>, rho: f32 };
+
+fn neb_coords(p: vec3<f32>) -> NebAt {  // nebula_volume.coords
+    let v = p - nbp.eye.xyz;
+    let vl = vec3<f32>(dot(nbp.rot0.xyz, v), dot(nbp.rot1.xyz, v), dot(nbp.rot2.xyz, v));
+    let s = length(vl.xy);
+    let th = atan2(s, vl.z);
+    var xy = vec2<f32>(0.0);
+    if (s > 0.0) {
+        xy = th * vl.xy / s;
+    }
+    var at: NebAt;
+    at.rho = length(v);
+    at.u = vec3<f32>((xy.x - nbp.lo.x) / nbp.d.x, (xy.y - nbp.lo.y) / nbp.d.y,
+                     (at.rho - nbp.lo.z) / nbp.d.z);
+    return at;
+}
+
+fn neb_inside(u: vec3<f32>) -> bool {
+    return all(u >= vec3<f32>(0.0)) && all(u <= vec3<f32>(nbp.n.xyz));
+}
+
+fn neb_sample(u: vec3<f32>) -> vec4<f32> {  // nebula_volume.sample: per unit length
+    if (!neb_inside(u)) {
+        return vec4<f32>(0.0);
+    }
+    let g = u - vec3<f32>(0.5);
+    let fl = floor(g);
+    let i0 = vec3<i32>(fl);
+    let t = g - fl;
+    let hi = vec3<i32>(nbp.n.xyz) - vec3<i32>(1);
+    var acc = vec4<f32>(0.0);
+    for (var c = 0; c < 2; c++) {
+        let wc = select(1.0 - t.z, t.z, c == 1);
+        for (var b = 0; b < 2; b++) {
+            let wb = select(1.0 - t.y, t.y, b == 1);
+            for (var a = 0; a < 2; a++) {
+                let wa = select(1.0 - t.x, t.x, a == 1);
+                let idx = clamp(i0 + vec3<i32>(a, b, c), vec3<i32>(0), hi);
+                acc += wa * wb * wc * textureLoad(neb_tex, idx, 0);
+            }
+        }
+    }
+    return acc / nbp.eye.w;
+}
+
+fn neb_step(at: NebAt) -> f32 {  // nebula_volume.step_limit
+    let r_lo = nbp.lo.z;
+    let r_hi = nbp.lo.z + f32(nbp.n.z) * nbp.d.z;
+    let vox = min(nbp.d.z, max(at.rho, r_lo) * min(nbp.d.x, nbp.d.y));
+    let half_macro = 0.5 * nbp.d.w * vox;
+    if (at.rho < r_lo || at.rho > r_hi) {  // half a voxel short of the shell's face
+        return max(max(r_lo - at.rho - 0.5 * nbp.d.z, at.rho - r_hi - 0.5 * nbp.d.z), half_macro);
+    }
+    if (!neb_inside(at.u)) {
+        return half_macro;
+    }
+    let mm = i32(nbp.d.w);
+    let mc = min(vec3<i32>(at.u) / mm, vec3<i32>(nbp.n.xyz) / mm - vec3<i32>(1));
+    let occupied = textureLoad(neb_tex, mc, NEB_MACRO_MIP).r > 0.0;
+    return select(half_macro, nbp.lo.w * vox, occupied);
+}
+
+fn neb_add(mid: vec3<f32>, ds: f32, st_in: MarchState) -> MarchState {  // nebula_step
+    var st = st_in;
+    let f = neb_sample(neb_coords(mid).u);
+    if (any(f != vec4<f32>(0.0))) {
+        let a = f.w * ds;
+        st.neb += st.transmission * ds * one_minus_exp_over_x(a) * f.xyz;
+        st.transmission *= exp(-a);
+    }
+    return st;
+}
+
+// Beyond the gas grid (nebula_volume.march_tail): straight on from x0 along e (the escaped ray's
+// last chord) inside the sphere of the box's far face round the eye.
+fn neb_tail(x0: vec3<f32>, e: vec3<f32>, st_in: MarchState) -> MarchState {
+    var st = st_in;
+    let r_hi = nbp.lo.z + f32(nbp.n.z) * nbp.d.z;
+    let q = x0 - nbp.eye.xyz;
+    let b = dot(q, e);
+    let disc = b * b - (dot(q, q) - r_hi * r_hi);
+    if (disc <= 0.0) {
+        return st;
+    }
+    let t_out = -b + sqrt(disc);
+    var t = max(-b - sqrt(disc), 0.0);
+    var k = 0u;
+    loop {
+        if (t >= t_out || st.transmission < gas.grid2.z || k >= nbp.n.w) {
+            break;
+        }
+        let p = x0 + t * e;
+        let ds = min(neb_step(neb_coords(p)), t_out - t);
+        st = neb_add(p + 0.5 * ds * e, ds, st);
+        let t_next = t + ds;
+        t = select(t_next, t + max(abs(t), 1.0) * 4.0e-7, t_next <= t);  // always move on
+        k += 1u;
+    }
+    return st;
+}
+
+fn neb_finish(c: vec3<f32>) -> vec3<f32> {  // nebula_volume.finish_pixel (backdrop.clear_look)
+    let x = c / nbp.fin.y;
+    let cl = nbp.fin.w;
+    if (cl <= 0.0) {
+        return nbp.fin.x * x / nbp.fin.z;
+    }
+    let o = x - CLEAR_GREY_F * cl * min(x.r, min(x.g, x.b));
+    let y = max(dot(o, LUMA709), 0.0);
+    var s = 0.0;
+    if (y > 0.0) {
+        s = pow(max(y, 1.0e-30), CLEAR_POW_F * cl);
+    }
+    return nbp.fin.x * max(o * s, vec3<f32>(0.0)) / nbp.fin.z;
+}
+// #endif
 
 // March the chord a -> b front to back (march.march_segment with curved = True).
 fn march_chord(a: vec3<f32>, b: vec3<f32>, st_in: MarchState) -> MarchState {
@@ -489,6 +637,9 @@ fn march_chord(a: vec3<f32>, b: vec3<f32>, st_in: MarchState) -> MarchState {
         var ds = min(frac * cell_size(p), len - s);
         ds = min(ds, frac * cell_size(p + ds * e));
         ds = min(ds, brick_step_limit(p, e));
+        // #if NEB
+        ds = min(ds, neb_step(neb_coords(p)));
+        // #endif
         let mid = p + 0.5 * ds * e;
         // #if COLOUR
         let pr = sample_pair(mid);
@@ -604,6 +755,9 @@ fn march_chord(a: vec3<f32>, b: vec3<f32>, st_in: MarchState) -> MarchState {
             }
             // #endif
         }
+        // #if NEB
+        st = neb_add(mid, ds, st);  // march.march_segment: after this sub-step's gas
+        // #endif
         // #if DISC
         if (s <= s_disc && s_disc < s + ds) {  // march.march_segment: after this sub-step's gas
             st = disc_cross(a + s_disc * e, e, st);
@@ -628,6 +782,9 @@ struct RayOut {
     status: u32,
     steps: u32,
     sky_dir: vec3<f32>,  // direction on the sky seen by an escaped ray (Phase 2 bend)
+    // #if NEB
+    neb: vec3<f32>,  // MarchState.neb at the end of the ray (with the tail beyond the grid)
+    // #endif
 };
 
 // #if KERR
@@ -743,6 +900,9 @@ fn march_ray(d: vec3<f32>) -> RayOut {
     let pc = kerr.c0 - (kerr.a0 * d.x + kerr.a1 * d.y + kerr.a2 * d.z);
     var x = cam.pos.xyz;
     var p = pc.yzw / (-pc.x);
+    // #if NEB
+    var last_e = vec3<f32>(0.0);  // direction of the last chord of non-zero length
+    // #endif
     for (var n = 0u; n < KERR_MAX_STEPS; n++) {
         let r = kerr_radius(x);
         let nxt = kerr_rk4(x, p, kerr_step_size(r));
@@ -761,6 +921,15 @@ fn march_ray(d: vec3<f32>) -> RayOut {
         if (st.transmission >= gas.grid2.z) {
             st = march_chord(x, end, st);
         }
+        // #if NEB
+        if (any(end != x)) {
+            last_e = normalize(end - x);
+        }
+        if (done && res.status == RAY_ESCAPED && st.transmission >= gas.grid2.z
+            && any(last_e != vec3<f32>(0.0))) {
+            st = neb_tail(end, last_e, st);  // bent_rays.march_bent_ray: the nebula beyond
+        }
+        // #endif
         if (done) {
             break;
         }
@@ -770,6 +939,9 @@ fn march_ray(d: vec3<f32>) -> RayOut {
     res.intensity = st.intensity;
     res.transmission = st.transmission;
     res.steps = st.steps;
+    // #if NEB
+    res.neb = st.neb;
+    // #endif
     return res;
 }
 
@@ -833,10 +1005,18 @@ fn march_ray(d: vec3<f32>) -> RayOut {
             st = march_chord(cam_pos, max(r_max, r_cam) * e1, st);
             res.status = RAY_ESCAPED;
             res.sky_dir = e1;
+            // #if NEB
+            if (st.transmission >= gas.grid2.z && r_max > r_cam) {  // a chord of non-zero length
+                st = neb_tail(r_max * e1, e1, st);
+            }
+            // #endif
         }
         res.intensity = st.intensity;
         res.transmission = st.transmission;
         res.steps = st.steps;
+        // #if NEB
+        res.neb = st.neb;
+        // #endif
         return res;
     }
     let e2 = perp / sin_psi;
@@ -846,6 +1026,9 @@ fn march_ray(d: vec3<f32>) -> RayOut {
     var phi = 0.0;
     var prev = cam_pos;
     res.status = RAY_ORBITING;
+    // #if NEB
+    var last_e = vec3<f32>(0.0);  // direction of the last chord of non-zero length
+    // #endif
     loop {
         if (phi >= PHI_CAP) {
             break;
@@ -872,12 +1055,26 @@ fn march_ray(d: vec3<f32>) -> RayOut {
         }
         if (u1 < u_out && u1 < u) {
             let t = clamp((u - u_out) / (u - u1), 0.0, 1.0);
+            let x_out = ray_point(r_max, phi + t * h, e1, e2);
             if (marching && t > 0.0) {
-                st = march_chord(prev, ray_point(r_max, phi + t * h, e1, e2), st);
+                st = march_chord(prev, x_out, st);
             }
             res.status = RAY_ESCAPED;
             let phi_inf = escape_angle(u, w, phi);
             res.sky_dir = cos_acc(phi_inf) * e1 + sin_acc(phi_inf) * e2;
+            // #if NEB
+            var e_out = last_e;
+            var x_tail = prev;
+            if (t > 0.0) {
+                if (any(x_out != prev)) {
+                    e_out = normalize(x_out - prev);
+                }
+                x_tail = x_out;
+            }
+            if (st.transmission >= gas.grid2.z && any(e_out != vec3<f32>(0.0))) {
+                st = neb_tail(x_tail, e_out, st);  // bent_rays.march_bent_ray
+            }
+            // #endif
             break;
         }
         phi += h;
@@ -887,11 +1084,19 @@ fn march_ray(d: vec3<f32>) -> RayOut {
         if (marching) {
             st = march_chord(prev, next, st);
         }
+        // #if NEB
+        if (any(next != prev)) {
+            last_e = normalize(next - prev);
+        }
+        // #endif
         prev = next;
     }
     res.intensity = st.intensity;
     res.transmission = st.transmission;
     res.steps = st.steps;
+    // #if NEB
+    res.neb = st.neb;
+    // #endif
     return res;
 }
 
@@ -1276,11 +1481,17 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var n_esc_all = 0u;
     var mean = vec3<f32>(0.0);
     var last = vec4<f32>(0.0);
+    // #if NEB
+    var neb_sum = vec3<f32>(0.0);
+    // #endif
     for (var b = 0u; b < m; b++) {
         for (var a = 0u; a < m; a++) {
             let d = pixel_dir(f32(pix.x) + (f32(a) + 0.5) / f32(m),
                               f32(pix.y) + (f32(b) + 0.5) / f32(m));
             let r = march_ray(d);
+            // #if NEB
+            neb_sum += r.neb;
+            // #endif
             let escaped = r.status == RAY_ESCAPED;
             acc += vec4<f32>(r.intensity.x, select(0.0, r.transmission, escaped),
                              select(1.0, 0.0, escaped), f32(r.steps));
@@ -1333,8 +1544,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         rgb *= f32(n_esc_all) / f32(n_esc);
     }
     if (cam.dims.w == OUT_COLOUR_PICTURE) {
+        var sky_rgb = rgb * cam.lens.z / total;
+        // #if NEB
+        sky_rgb += neb_finish(neb_sum / total);  // the 3D nebula, finished as the painting was
+        // #endif
         out[2u * idx] = col / total;
-        out[2u * idx + 1u] = vec4<f32>(rgb * cam.lens.z / total, 0.0);
+        out[2u * idx + 1u] = vec4<f32>(sky_rgb, 0.0);
         return;
     }
     out[idx] = vec4<f32>(acc.x / total, rgb * cam.lens.z / total);

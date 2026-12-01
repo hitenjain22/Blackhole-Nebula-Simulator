@@ -118,6 +118,8 @@ def march_bent_ray(textures, model, cam_pos, d, spin: float = 0.0):
     else:
         pts, status = ray_polyline(cam_pos, d, r_max)
     intensity, transmission, n = 0.0, 1.0, 0
+    if getattr(model, "nebula", None) is not None:
+        return _march_with_nebula(textures, model, pts, status, spin)
     for a, b in zip(pts[:-1], pts[1:], strict=True):
         intensity, transmission, k = march_segment(
             textures, model, a, b, intensity, transmission, curved=True, spin=spin
@@ -126,6 +128,31 @@ def march_bent_ray(textures, model, cam_pos, d, spin: float = 0.0):
         if transmission < T_STOP:
             break
     return intensity, transmission, status, n
+
+
+def _march_with_nebula(textures, model, pts, status, spin):
+    """march_bent_ray with the 3D backdrop nebula (model.nebula; gas_march.wgsl #if NEB):
+    (I, T, status, n, neb). An escaped ray still transparent continues straight beyond the grid
+    (nebula_volume.march_tail) from its last point along its last chord of non-zero length."""
+    from nebula.render import nebula_volume
+
+    vol = model.nebula[0]
+    intensity, transmission, n, neb = 0.0, 1.0, 0, np.zeros(3)
+    for a, b in zip(pts[:-1], pts[1:], strict=True):
+        intensity, transmission, k, neb = march_segment(
+            textures, model, a, b, intensity, transmission, curved=True, spin=spin, neb=neb
+        )
+        n += k
+        if transmission < T_STOP:
+            break
+    if status == RAY_ESCAPED and transmission >= T_STOP:
+        chords = np.diff(pts, axis=0)
+        nonzero = np.flatnonzero(np.any(chords != 0.0, axis=1))
+        if len(nonzero):
+            e = chords[nonzero[-1]] / np.linalg.norm(chords[nonzero[-1]])
+            neb, transmission, _ = nebula_volume.march_tail(vol, pts[-1], e, neb, transmission,
+                                                            T_STOP)  # fmt: skip
+    return intensity, transmission, status, n, neb
 
 
 def render_reference(camera: Camera, textures, model, n_sub: int = 1, pixels=None, sub_map=None,
@@ -162,20 +189,31 @@ def render_reference_colour(
 ):
     """CPU reference image for a Phase 9 model (march.RelativisticBlackbody): per pixel the mean
     over sub-rays of (X, Y, Z, bolometric) followed by (mean T of escaped sub-rays, captured
-    fraction, mean sub-steps); shape (height, width, model.channels + 3). Slow: for tests."""
+    fraction, mean sub-steps); shape (height, width, model.channels + 3). With the 3D nebula
+    (model.nebula) three more channels: the pixel's finished nebula radiance (the shader's
+    neb_finish of the mean over sub-rays; it is added to the sky in OUT_COLOUR_PICTURE). Slow:
+    for tests."""
+    from nebula.render.nebula_volume import finish_pixel
+
     offs = sub_pixel_offsets(n_sub)
     nc = model.channels
-    out = np.full((camera.height, camera.width, nc + 3), np.nan)
+    with_neb = getattr(model, "nebula", None) is not None
+    out = np.full((camera.height, camera.width, nc + (6 if with_neb else 3)), np.nan)
     todo = pixels if pixels is not None else np.ndindex(camera.width, camera.height)
     for i, j in todo:
         acc = np.zeros(nc + 3)
+        neb = np.zeros(3)
         offs_ij = _offsets(offs, n_sub, sub_map, i, j)
         for ox, oy in offs_ij:
             d = camera.directions(i + ox, j + oy)
-            intensity, transmission, status, n = march_bent_ray(textures, model, camera.position, d,
-                                                                spin)  # fmt: skip
+            res = march_bent_ray(textures, model, camera.position, d, spin)
+            intensity, transmission, status, n = res[:4]
+            if with_neb:
+                neb += res[4]
             escaped = status == RAY_ESCAPED
             acc[:nc] += intensity
-            acc[nc:] += (transmission if escaped else 0.0, 0.0 if escaped else 1.0, n)
-        out[j, i] = acc / len(offs_ij)
+            acc[nc : nc + 3] += (transmission if escaped else 0.0, 0.0 if escaped else 1.0, n)
+        out[j, i, : nc + 3] = acc / len(offs_ij)
+        if with_neb:
+            out[j, i, nc + 3 :] = finish_pixel(neb / len(offs_ij), model.nebula[1])
     return out
