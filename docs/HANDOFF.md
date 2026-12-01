@@ -23,7 +23,7 @@ exact after every step (what runs, what's uncommitted, what's next).
 
 ## 0. RESUME HERE (live status; update after every step)
 
-### SNAPSHOT 2026-12-01 15:05 PST (Tuesday). Read all of this before doing anything.
+### SNAPSHOT 2026-12-01 15:45 PST (Tuesday). Read all of this before doing anything.
 
 **What Hiten asked last (2026-12-01 ~12:40):** keep this file SUPER accurate and in depth (he may
 run out of weekly usage and switch accounts; the next session must continue as if nothing
@@ -125,6 +125,22 @@ render/ (new module, e.g. render/nebula_hii.py, reusing physics/photoionization.
 NumPy reference + Numba copy + tests, bake into the nebula_volume Volume format (eye-centred
 voxels already supported by the shader) or a second world-box level, keep drag/neb_tint/arm
 interfaces, then real frames (scripts/nebula_stills.py) and a clip.
+**PRODUCTION v2 (15:10-15:45):** src/nebula/render/nebula_hii.py (HiiConfig defaults = the
+prototype's best; layout(); density_reference (NumPy) + _density_fast (Numba); light grids:
+_columns (cluster column + dust column), _ambient (6-axis min column), light_reference (Python,
+one point); colour_table (line colours LUT, bilinear, no banding); field() -> (n, 4) x SCALE 1000;
+frame_toward; bake() -> nebula_volume.Volume via the new generic nebula_volume.bake_field /
+bounds_of (the painted model now also goes through bake_field; its tests pass). Shot settings:
+[nebula_volume] model = "hii" + a [nebula_hii] table (HiiConfig fields) (director.py,
+shot_render.nebula_volume). Trial shot configs/shots/full_story_v2.toml (option C stars + model
+hii, voxel 28, voxel_depth 110, clarity 0.4, drag 1, neb_tint keys). Bake 83 s, 424 x 400 x 192
+voxels, 261 MB, peak RAM 1.4 GB. FIRST REAL FRAMES: outputs/checks/nebula_v2_real_1.png (0, 3,
+6 s): big pink + teal nebula on the right with clumpy texture, the arm a rounded pink knob
+holding the ball at t = 0, the drag pulls a gooey tendril from its tip by 3-6 s. Much better
+than the prototype. NOT DONE YET: tests/render/test_nebula_hii.py (density ref vs fast, light
+reference vs _columns, field properties) -> then the full suite -> commit (nebula_hii.py and
+the director/shot_render changes are committed only after that). Look to improve next: the knob
+is smooth pink (arm material), more dark dust structure, then a clip.
 
 **Hiten's verdicts so far, in order (so you know what he likes):**
 1. Painted backdrop nebula (sky, at infinity): the blob never comes out of it ("our whole problem
