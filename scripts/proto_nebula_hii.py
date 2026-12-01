@@ -66,7 +66,9 @@ CFG = dict(
     arm_r1=200.0,  # and at the tip (the blob)
     arm_head=2.5,  # head density x mean
     arm_lobes=4,  # the arm as a chain of lumps (0: the old tube; arm_r0 / arm_r1 their radii)
-    arm_density=0.5,  # the arm's material (x the cloud's mean; less clumpy than the body)
+    arm_density=0.5,  # the arm's material (x the cloud's mean)
+    arm_sigma=0.7,  # its clumpiness (x sigma_ln; the body's is 1)
+    arm_floor=0.15,  # a faint floor under its clumps so it stays one connected arm
     saturation=0.75,  # colour strength (0 grey, 1 the line colours)
     clarity=1.3,  # the renderer's crispness grade for the nebula
     exposure=1.0,  # display exposure (1: the 99.5th percentile at the tone curve's knee)
@@ -84,7 +86,8 @@ def _sm(z):
 
 @njit(cache=True)
 def _density(x, y, z, cx, cy, cz, ra, rb, rc, lumpa, sx, sy, sz, cav, bx, by, bz, scale, sig, warp,
-             ar0, ar1, ahead, sd, lobes, arm_lobes, arm_den, edge_fine, edge_w):  # fmt: skip
+             ar0, ar1, ahead, sd, lobes, arm_lobes, arm_den, edge_fine, edge_w, arm_sig,
+             arm_floor):  # fmt: skip
     """Density (units of the cloud's mean) at a world point: a lumpy ellipsoidal cloud complex,
     lognormal turbulence, a hollow round the cluster, an arm from the cloud's edge to the blob."""
     px, py, pz = x / scale, y / scale, z / scale
@@ -114,9 +117,9 @@ def _density(x, y, z, cx, cy, cz, ra, rb, rc, lumpa, sx, sy, sz, cav, bx, by, bz
         ez = (z - arm_lobes[k, 2]) / arm_lobes[k, 5]
         re = math.sqrt(ex * ex + ey * ey + ez * ez)
         arm = max(arm, 1.0 - _sm((re - edge) / edge_w))
-    if arm > 0.0:
-        s2 = 0.35 * sig
-        n = max(n, arm * arm_den * math.exp(s2 * (turb - 0.5) * 4.0 - 0.5 * s2 * s2))
+    if arm > 0.0:  # as clumpy as asked (arm_sig x sigma), on a faint floor that keeps it whole
+        s2 = arm_sig * sig
+        n = max(n, arm * arm_den * (arm_floor + math.exp(s2 * (turb - 0.5) * 4.0 - 0.5 * s2 * s2)))
     # the arm: from the cloud's surface toward the blob (axis: centre -> blob)
     ax, ay, az = bx - cx, by - cy, bz - cz
     al = math.sqrt(ax * ax + ay * ay + az * az)
@@ -296,7 +299,7 @@ def main():
             cfg["warp"], 0.0 if cfg["arm_lobes"] > 0 else cfg["arm_r0"], cfg["arm_r1"],
             cfg["arm_head"], int(cfg["seed"]),
             lobes, arm_l, float(cfg["arm_density"]), float(cfg["edge_fine"]),
-            float(cfg["edge_w"]))  # fmt: skip
+            float(cfg["edge_w"]), float(cfg["arm_sigma"]), float(cfg["arm_floor"]))  # fmt: skip
     dens = _density_grid(lo, h, nn, args)
     col, dcol = _light(dens, lo, h, star[0], star[1], star[2], 160)
     print("density + light", round(time.time() - t0, 1), "s", flush=True)

@@ -23,7 +23,7 @@ exact after every step (what runs, what's uncommitted, what's next).
 
 ## 0. RESUME HERE (live status; update after every step)
 
-### SNAPSHOT 2026-12-01 14:45 PST (Tuesday). Read all of this before doing anything.
+### SNAPSHOT 2026-12-01 15:05 PST (Tuesday). Read all of this before doing anything.
 
 **What Hiten asked last (2026-12-01 ~12:40):** keep this file SUPER accurate and in depth (he may
 run out of weekly usage and switch accounts; the next session must continue as if nothing
@@ -113,6 +113,18 @@ big smooth bright pink "balloon" (fake). Fix next: arm material as clumpy as the
 a density floor so it stays connected (sigma x ~0.7, density ~0.5), smaller lumps (r0 ~1100,
 r1 ~700). Then: dust lanes (dust 9 still shows few dark lanes: need dense neutral filaments in
 front of the glow), then the production module (bake into nebula_volume format, two levels).
+**14:45-15:05:** arm material now clumpy (options arm_sigma 0.7 x sigma_ln, arm_floor: a faint
+floor under the clumps). Runs: density 0.6 / floor 0.15 -> arm too dim (grey knob, dust 9 darkens
+it); density 0.8 / floor 0.3 (outputs/checks/nebula_v2_proto_6.png, CURRENT BEST): a pink arm
+reaching left from the big pink + teal nebula, the ball in its rounded tip, nothing stretched at
+t = 0; the arm is smooth because the prototype grid (117 units) gives it only 6-9 cells across:
+texture must come from the production fine level. Current best command = the proto_5 command
+with "arm_r0": 1100.0, "arm_r1": 700.0, "arm_density": 0.8, "arm_floor": 0.3 (arm_sigma 0.7
+default). NEXT (big step): the production module: port the density/light/emission model into
+render/ (new module, e.g. render/nebula_hii.py, reusing physics/photoionization.py) with a
+NumPy reference + Numba copy + tests, bake into the nebula_volume Volume format (eye-centred
+voxels already supported by the shader) or a second world-box level, keep drag/neb_tint/arm
+interfaces, then real frames (scripts/nebula_stills.py) and a clip.
 
 **Hiten's verdicts so far, in order (so you know what he likes):**
 1. Painted backdrop nebula (sky, at infinity): the blob never comes out of it ("our whole problem
