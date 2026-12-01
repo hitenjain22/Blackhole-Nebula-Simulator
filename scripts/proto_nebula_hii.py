@@ -1,0 +1,306 @@
+"""PROTOTYPE (Nebula v2 step 2; docs/research/nebula_v2_plan.md): a star-lit nebula on a coarse
+world grid, viewed with straight rays (no gas, no gravity), to judge shape and colour before the
+production module. Not used by the renderer. Physics from physics/photoionization.py and
+physics/emission_lines.py (line colours).
+
+Layout (code units, world frame; the hole at the origin, the blob starts at (5000, 0, 0)):
+- a star cluster S (ionizing budget set by R_S0, the Stromgren radius it would have in gas of the
+  wall's mean density) past the hole on the side away from the blob;
+- a giant lumpy shell ("bowl") of cloud round S, open toward the camera's side: inner radius
+  R_IN (noisy), outer R_OUT, limited to a cone round the direction S -> blob;
+- turbulent lognormal density inside it (fBm, domain-warped), clumps cast shadows;
+- a pillar from the wall toward S whose head is at the blob's start.
+Per voxel: recombination column from S (physics.photoionization.recombination_column, marched
+on the density grid) -> ionized fraction x; ionization parameter -> [O III]/H beta, [N II]/H alpha
+-> line colour (physics.emission_lines.locked_emissivities_si -> lines_to_xyz -> sRGB);
+emission ~ n^2 x; dust scattering ~ albedo n T_star / s^2 (blue, physics.photoionization
+.reflection_spectrum); absorption ~ kappa n.
+
+    NUMBA_NUM_THREADS=3 nice -n 10 uv run python scripts/proto_nebula_hii.py OUT.png ['json overrides']
+"""
+
+import json
+import math
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+from numba import njit, prange
+from PIL import Image, ImageDraw
+
+from nebula.physics import photoionization as P
+from nebula.physics.colour import xyz_to_linear_srgb
+from nebula.physics.emission_lines import EXT_LINE_WAVE_NM, lines_to_xyz, locked_emissivities_si
+from nebula.render.backdrop import _fbm
+from nebula.render.colour_data import load_cmf, load_emission_tables
+from nebula.render.director import Shot, _sample
+
+ROOT = Path(__file__).resolve().parents[1]
+CFG = dict(
+    centre=[12500.0, 3500.0, -600.0],  # the nebula's centre: beyond the blob from the hole
+    radii=[8000.0, 6500.0, 5500.0],  # its size (lumpy ellipsoid)
+    lump=0.35,  # edge lumpiness (fraction of the radius)
+    star=[9500.0, -500.0, 800.0],  # the cluster: inside, toward the camera's side
+    cavity=3200.0,  # the hollow its stars blew (radius, noisy)
+    blob=[5000.0, 0.0, 0.0],
+    scale=3000.0,  # base noise scale
+    sigma_ln=2.2,  # lognormal clumpiness
+    warp=1.0,
+    r_s0=0.25,  # ionizing reach past the cavity wall (mean density), / cavity radius
+    front_w=0.25,  # soft front (fractional column)
+    log_u_wall=-3.0,  # log U at the cavity wall, mean density
+    dust=3.0,  # absorption per unit length at mean density x cavity radius
+    scatter=0.12,  # dust-scattered starlight strength
+    arm_r0=1400.0,  # the arm: radius where it leaves the nebula
+    arm_r1=200.0,  # and at the tip (the blob)
+    arm_head=2.5,  # head density x mean
+    grid=192,
+    box_half=11000.0,
+    seed=21,
+)
+
+
+@njit(cache=True)
+def _sm(z):
+    z = min(max(z, 0.0), 1.0)
+    return z * z * (3.0 - 2.0 * z)
+
+
+@njit(cache=True)
+def _density(x, y, z, cx, cy, cz, ra, rb, rc, lumpa, sx, sy, sz, cav, bx, by, bz, scale, sig, warp,
+             ar0, ar1, ahead, sd):  # fmt: skip
+    """Density (units of the cloud's mean) at a world point: a lumpy ellipsoidal cloud complex,
+    lognormal turbulence, a hollow round the cluster, an arm from the cloud's edge to the blob."""
+    px, py, pz = x / scale, y / scale, z / scale
+    wx = warp * (_fbm(px * 0.5 + 11.0, py * 0.5 + 11.0, pz * 0.5 + 11.0, 3, sd + 1) - 0.5)
+    wy = warp * (_fbm(px * 0.5 + 23.0, py * 0.5 + 23.0, pz * 0.5 + 23.0, 3, sd + 2) - 0.5)
+    wz = warp * (_fbm(px * 0.5 + 37.0, py * 0.5 + 37.0, pz * 0.5 + 37.0, 3, sd + 3) - 0.5)
+    qx, qy, qz = px + wx, py + wy, pz + wz
+    turb = _fbm(qx * 1.5, qy * 1.5, qz * 1.5, 6, sd + 5)
+    lump = _fbm(qx * 0.5 + 5.0, qy * 0.5 + 5.0, qz * 0.5 + 5.0, 3, sd + 4)
+    ex, ey, ez = (x - cx) / ra, (y - cy) / rb, (z - cz) / rc
+    re = math.sqrt(ex * ex + ey * ey + ez * ez)
+    body = 1.0 - _sm((re - (1.0 - lumpa + 2.0 * lumpa * lump)) / 0.25)
+    dx, dy, dz = x - sx, y - sy, z - sz
+    rs = math.sqrt(dx * dx + dy * dy + dz * dz)
+    hollow = _sm((rs - cav * (0.75 + 0.5 * lump)) / (0.35 * cav))
+    n = body * hollow * math.exp(sig * (turb - 0.5) * 4.0 - 0.5 * sig * sig)
+    # the arm: from the cloud's surface toward the blob (axis: centre -> blob)
+    ax, ay, az = bx - cx, by - cy, bz - cz
+    al = math.sqrt(ax * ax + ay * ay + az * az)
+    ux, uy, uz = ax / al, ay / al, az / al
+    t = (x - cx) * ux + (y - cy) * uy + (z - cz) * uz  # along the axis from the centre
+    if t > 0.3 * al:
+        f = min(max((t - 0.55 * al) / (0.45 * al), 0.0), 1.0)  # 0 inside the cloud, 1 at the blob
+        rad = ar0 + (ar1 - ar0) * f**0.7
+        ox, oy, oz = x - (cx + ux * t), y - (cy + uy * t), z - (cz + uz * t)
+        d = math.sqrt(ox * ox + oy * oy + oz * oz)
+        e = _fbm(qx * 3.0 + 51.0, qy * 3.0 + 51.0, qz * 3.0 + 51.0, 3, sd + 6)
+        prof = _sm((rad * (0.7 + 0.6 * e) - d) / (0.35 * rad))
+        if t > al:  # the round tip
+            prof *= max(0.0, 1.0 - (t - al) / (1.5 * ar1))
+        head = ahead * math.exp(-0.5 * ((t - al) / (1.2 * ar1)) ** 2)
+        n = max(
+            n, prof * (0.8 + head) * math.exp(0.6 * sig * (turb - 0.5) * 4.0 - 0.18 * sig * sig)
+        )
+    return n
+
+
+@njit(cache=True, parallel=True)
+def _density_grid(lo, h, nn, args):
+    out = np.zeros((nn, nn, nn))
+    for i in prange(nn):
+        for j in range(nn):
+            for k in range(nn):
+                out[i, j, k] = _density(lo[0] + (i + 0.5) * h, lo[1] + (j + 0.5) * h,
+                                        lo[2] + (k + 0.5) * h, *args)  # fmt: skip
+    return out
+
+
+@njit(cache=True)
+def _tri(g, lo, h, x, y, z):
+    nn = g.shape[0]
+    fx, fy, fz = (x - lo[0]) / h - 0.5, (y - lo[1]) / h - 0.5, (z - lo[2]) / h - 0.5
+    if fx < 0 or fy < 0 or fz < 0 or fx > nn - 1 or fy > nn - 1 or fz > nn - 1:
+        return 0.0
+    i, j, k = min(int(fx), nn - 2), min(int(fy), nn - 2), min(int(fz), nn - 2)
+    tx, ty, tz = fx - i, fy - j, fz - k
+    v = 0.0
+    for a in range(2):
+        for b in range(2):
+            for c in range(2):
+                v += ((tx if a else 1 - tx) * (ty if b else 1 - ty) * (tz if c else 1 - tz)
+                      * g[i + a, j + b, k + c])  # fmt: skip
+    return v
+
+
+@njit(cache=True, parallel=True)
+def _light(dens, lo, h, s0, s1, s2, steps):
+    """Per voxel: recombination column (n^2 s^2 ds, density units x code length^3) and dust
+    column (n ds) from the star, marched on the density grid (physics.photoionization notes)."""
+    nn = dens.shape[0]
+    col = np.zeros((nn, nn, nn))
+    dcol = np.zeros((nn, nn, nn))
+    for i in prange(nn):
+        for j in range(nn):
+            for k in range(nn):
+                x, y, z = lo[0] + (i + 0.5) * h, lo[1] + (j + 0.5) * h, lo[2] + (k + 0.5) * h
+                dx, dy, dz = x - s0, y - s1, z - s2
+                L = math.sqrt(dx * dx + dy * dy + dz * dz)
+                ds = L / steps
+                c, dc = 0.0, 0.0
+                for m in range(steps):
+                    s = (m + 0.5) * ds
+                    n = _tri(dens, lo, h, s0 + dx * s / L, s1 + dy * s / L, s2 + dz * s / L)
+                    c += n * n * s * s * ds
+                    dc += n * ds
+                col[i, j, k] = c
+                dcol[i, j, k] = dc
+    return col, dcol
+
+
+def colour_lut(tables, lam, cmf, n=48):
+    """Linear sRGB per unit H alpha emission over (log [O III]/H beta, log [N II]/H alpha)."""
+    lo3 = np.linspace(-1.5, 1.0, n)
+    ln2 = np.linspace(-1.5, 0.7, n)
+    lut = np.zeros((n, n, 3))
+    for a, x in enumerate(lo3):
+        j = locked_emissivities_si(1e8, 1e4, 10**x, 10**ln2, tables)
+        xyz = lines_to_xyz(j, 1.0, lam, cmf, EXT_LINE_WAVE_NM)
+        ha = j[:, 0:1]
+        lut[a] = xyz_to_linear_srgb(xyz) / ha
+    return lo3, ln2, lut
+
+
+def main():
+    cfg = {**CFG, **(json.loads(sys.argv[2]) if len(sys.argv) > 2 else {})}
+    out = sys.argv[1]
+    t0 = time.time()
+    star, blob = np.array(cfg["star"]), np.array(cfg["blob"])
+    nn = int(cfg["grid"])
+    half = float(cfg["box_half"])  # the nebula and the blob
+    lo = 0.5 * (np.array(cfg["centre"]) + blob) + np.array([1500.0, 0.0, 0.0]) - half
+    h = 2 * half / nn
+    cen, rad3 = np.array(cfg["centre"]), np.array(cfg["radii"])
+    args = (cen[0], cen[1], cen[2], rad3[0], rad3[1], rad3[2], cfg["lump"], star[0], star[1],
+            star[2], cfg["cavity"], blob[0], blob[1], blob[2], cfg["scale"], cfg["sigma_ln"],
+            cfg["warp"], cfg["arm_r0"], cfg["arm_r1"], cfg["arm_head"], int(cfg["seed"]))  # fmt: skip
+    dens = _density_grid(lo, h, nn, args)
+    col, dcol = _light(dens, lo, h, star[0], star[1], star[2], 160)
+    print("density + light", round(time.time() - t0, 1), "s", flush=True)
+    # ionization: budget so that uniform mean-density gas would be lit to r_s0 x r_in past the wall
+    r_in = cfg["cavity"]
+    budget = (r_in**3 * ((1 + cfg["r_s0"]) ** 3 - 1)) / 3.0  # n = 1 from r_in out to (1+r_s0) r_in
+    x_ion = P.ionized_fraction(col, budget, cfg["front_w"])
+    g = (np.arange(nn) + 0.5) * h
+    X, Y, Z = np.meshgrid(lo[0] + g, lo[1] + g, lo[2] + g, indexing="ij")
+    r = np.sqrt((X - star[0]) ** 2 + (Y - star[1]) ** 2 + (Z - star[2]) ** 2) + 1.0
+    n_safe = np.maximum(dens, 1e-3)
+    log_u = cfg["log_u_wall"] + np.log10((r_in / r) ** 2 / n_safe)
+    tables = load_emission_tables()
+    lam, cmf = load_cmf()
+    lo3, ln2, lut = colour_lut(tables, lam, cmf)
+    ro3 = np.clip(np.log10(P.o3_hbeta_ratio(log_u)), lo3[0], lo3[-1])
+    rn2 = np.clip(np.log10(P.n2_halpha_ratio(log_u, x_ion)), ln2[0], ln2[-1])
+    ia = np.clip(np.round((ro3 - lo3[0]) / (lo3[1] - lo3[0])).astype(int), 0, len(lo3) - 1)
+    ib = np.clip(np.round((rn2 - ln2[0]) / (ln2[1] - ln2[0])).astype(int), 0, len(ln2) - 1)
+    rgb_line = lut[ia, ib]
+    em = (dens**2 * x_ion)[..., None] * rgb_line
+    # dust-scattered starlight (blue): albedo x n x starlight (1/r^2, dust-dimmed)
+    from nebula.physics.colour import xyz_to_linear_srgb as x2s
+    from nebula.physics.photoionization import reflection_spectrum
+
+    spec = reflection_spectrum(lam[(lam >= 330) & (lam <= 1000)], 2.5e4)
+    cm = cmf[(lam >= 330) & (lam <= 1000)]
+    refl_rgb = x2s((spec[:, None] * cm).sum(0))
+    refl_rgb = refl_rgb / (refl_rgb @ np.array([0.2126, 0.7152, 0.0722]))
+    kappa = cfg["dust"] / r_in
+    star_light = np.exp(-kappa * dcol) * (r_in / r) ** 2
+    em += (
+        (cfg["scatter"] * dens * star_light)[..., None]
+        * refl_rgb
+        * em[..., 1].mean()
+        / max((dens * star_light).mean(), 1e-30)
+    )  # scale relative to the lines
+    alpha = kappa * dens
+    print("emission", round(time.time() - t0, 1), "s", flush=True)
+    # views: opening camera, 4 s, from near the hole looking at the blob, a wide look back
+    shot = Shot.load(ROOT / "configs/shots/full_story_vol.toml")
+    _, allpos, _, _, _ = _sample(shot, np.arange(0.0, shot.duration, 0.25), {})
+    ell = np.sqrt((((allpos - np.array(cfg["centre"])) / np.array(cfg["radii"])) ** 2).sum(1))
+    cen_r = np.array(cfg["centre"]), np.array(cfg["radii"])
+    blob_ell = float(np.sqrt((((blob - cen_r[0]) / cen_r[1]) ** 2).sum()))
+    print(
+        f"cameras: closest to the cloud at ellipsoid radius {ell.min():.2f} (cloud edge <= "
+        f"{1 + cfg['lump']:.2f}); the blob at {blob_ell:.2f}",
+        flush=True,
+    )
+    _, pos, look, vfov, _ = _sample(shot, np.array([0.0, 4.0, 12.0]), {})
+    cams = [("opening t=0", pos[0], look[0], vfov[0]), ("t=4 s", pos[1], look[1], vfov[1]),
+            ("t=12 s", pos[2], look[2], vfov[2]),
+            ("from near the hole, wide", np.array([300.0, -900.0, 300.0]), blob, 100.0)]  # fmt: skip
+    W, H = 480, 270
+    tiles = []
+    em32 = np.ascontiguousarray(np.moveaxis(em, -1, 0), dtype=np.float64)  # (3, n, n, n)
+    for name, c, lk, fov in cams:
+        f = lk - c
+        f /= np.linalg.norm(f)
+        rr = np.cross(f, [0, 0, 1.0])
+        rr /= np.linalg.norm(rr)
+        u = np.cross(rr, f)
+        th = np.tan(np.radians(fov) / 2)
+        xs = ((np.arange(W) + 0.5) / W * 2 - 1) * th * W / H
+        ys = (1 - (np.arange(H) + 0.5) / H * 2) * th
+        XX, YY = np.meshgrid(xs, ys)
+        d = f + XX[..., None] * rr + YY[..., None] * u
+        d = (d / np.linalg.norm(d, axis=-1, keepdims=True)).reshape(-1, 3)
+        img = _march(c, d, em32, alpha, lo, h, 2.2 * half, h * 0.5)
+        tiles.append((name, img, c, f, rr, u, th))
+    k = np.percentile(
+        np.concatenate([t[1] for t in tiles]) @ np.array([0.2126, 0.7152, 0.0722]), 99.7
+    )
+    pics = []
+    for name, img, c, f, rr, u, th in tiles:
+        y = img / k * 0.8
+        y = y / (1 + y)
+        im = Image.fromarray(
+            (np.clip(y, 0, 1) ** (1 / 2.2) * 255).astype(np.uint8).reshape(H, W, 3)
+        )
+        b = blob - c
+        z = b @ f
+        if z > 0:
+            px = ((b @ rr) / z / (th * W / H) + 1) / 2 * W
+            py = (1 - (b @ u) / z / th) / 2 * H
+            ImageDraw.Draw(im).ellipse([px - 2, py - 2, px + 2, py + 2], outline=(255, 255, 255))
+        ImageDraw.Draw(im).text((6, 4), name, fill=(255, 255, 0))
+        pics.append(np.asarray(im))
+    sheet = np.concatenate([np.concatenate(pics[:2], 1), np.concatenate(pics[2:], 1)], 0)
+    Image.fromarray(sheet).save(out)
+    print("wrote", out, round(time.time() - t0, 1), "s")
+
+
+@njit(cache=True, parallel=True)
+def _march(c, d, em, alpha, lo, h, t_max, ds):
+    n = d.shape[0]
+    out = np.zeros((n, 3))
+    for i in prange(n):
+        tr = 1.0
+        t = 0.0
+        while t < t_max and tr > 1e-3:
+            x, y, z = (
+                c[0] + (t + 0.5 * ds) * d[i, 0],
+                c[1] + (t + 0.5 * ds) * d[i, 1],
+                c[2] + (t + 0.5 * ds) * d[i, 2],
+            )
+            a = _tri(alpha, lo, h, x, y, z) * ds
+            fac = -math.expm1(-a) / a if a > 1e-8 else 1.0
+            for ch in range(3):
+                out[i, ch] += tr * ds * fac * _tri(em[ch], lo, h, x, y, z)
+            tr *= math.exp(-a)
+            t += ds
+    return out
+
+
+if __name__ == "__main__":
+    main()

@@ -23,7 +23,7 @@ exact after every step (what runs, what's uncommitted, what's next).
 
 ## 0. RESUME HERE (live status; update after every step)
 
-### SNAPSHOT 2026-12-01 12:45 PST (Tuesday). Read all of this before doing anything.
+### SNAPSHOT 2026-12-01 13:55 PST (Tuesday). Read all of this before doing anything.
 
 **What Hiten asked last (2026-12-01 ~12:40):** keep this file SUPER accurate and in depth (he may
 run out of weekly usage and switch accounts; the next session must continue as if nothing
@@ -36,7 +36,24 @@ natural short arm whose very tip is the ball. Plan (approved by Hiten after two 
 `docs/research/nebula_v2_plan.md` (read it fully: physics-lit HII region, colours from
 ionization layering, curl-noise wisps, the arm as a pillar whose head is the ball, two-level
 storage, risks table, 5 steps). Status: plan done; **step 1 (physics/ functions + coarse light
-volume) not started yet**. Nothing is half-edited in src/.
+volume) DONE (uncommitted until the suite passes): src/nebula/physics/photoionization.py
+(case-B alpha_B, Stromgren radius, recombination column, ionized fraction, ionization parameter,
+[O III]/H beta and [N II]/H alpha trends (labelled approximations), CCM89 A/A_V (matches the
+tabulated curve exactly), reflection spectrum) + tests/physics/test_photoionization.py (6 pass).
+**Step 2 in progress (prototype)**: scripts/proto_nebula_hii.py (NOT used by the renderer):
+star-lit shell ("bowl") round a cluster, lognormal turbulence, pillar to the blob, light volume
+marched on a coarse grid (192^3 over blob +- 16,000), line colours from
+emission_lines.locked_emissivities_si via a (log O3/Hb, log N2/Ha) LUT, dust scattering, straight
+-ray views from 4 cameras; ~60 s per run. Results so far (outputs/checks/nebula_v2_proto_1.png =
+two layouts): more structure than v1 but still a blurry wall filling the frame; the cameras must
+stay inside the cavity (checked: farthest camera 7,197 from the star at (-6000,-2000,1500) vs wall
+>= 11,264; with the star above at (2000,-3000,11000) and r_in 14,000: 12,272 vs 12,600 (tight)).
+Lessons: (1) face-on walls read as texture, not shape -> compose so the camera sees the cavity's
+edge/limb (pillars in silhouette, dark space); (2) dust scattering normalised to the lines' mean was
+far too strong (teal haze) -> scatter 0.12; (3) log U at the wall -3.3 keeps teal an accent;
+(4) the prototype grid (~170 units) is too coarse to show the pillar (radius 220 at its head).
+Next iteration ideas: composition (shell limb in view), thinner lit skin, finer prototype grid
+round the pillar, then show Hiten.
 
 **Hiten's verdicts so far, in order (so you know what he likes):**
 1. Painted backdrop nebula (sky, at infinity): the blob never comes out of it ("our whole problem
@@ -61,7 +78,7 @@ scripts/nebula_stills.py, scripts/nebula_views.py (moved from the session scratc
 Other branches: `nebula-arm-fixes` (Claude app's arm2 trial, keep), final-gpu-lock, old remotes.
 Last full suite: 561 passed, 29 deselected (~48 min) at 12c0f43.
 
-**Running now:** R7 on Google Cloud (nebula-sim-2). Nothing runs on the Mac.
+**Running now:** R7 on Google Cloud (nebula-sim-2). On the Mac: the full suite (started ~13:52, ~48 min; output to the session scratchpad suite_v2.log; if lost, just rerun `NUMBA_NUM_THREADS=3 nice -n 5 uv run pytest -q`), then commit physics/photoionization.py + tests + scripts/proto_nebula_hii.py.
 
 **R7 (the new production simulation):** folder `~/runs_ph/R7_spin30_mach2_100k` on VM
 `nebula-sim-2` (us-central1-b, c4d-highcpu-8, ~$8/day). 100,027 particles, cloud radius 60,
