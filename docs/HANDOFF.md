@@ -23,6 +23,27 @@ exact after every step (what runs, what's uncommitted, what's next).
 
 ## 0. RESUME HERE (live status; update after every step)
 
+### 2026-12-01 morning (overnight results, for Hiten)
+- Committed: ccfec6e (drag + neb_tint + preview stars), 12c0f43 (the nebula arm). Suites: 559,
+  561 passed.
+- Video for Hiten: outputs/checks/clip_full_story_vol_arm1.mp4 (opening 0-14 s, every 2nd
+  frame, 640 px): the ball at the tip of a nebula arm (configs/shots/full_story_vol.toml
+  [nebula_volume] arm settings), the arm's tip stretched out behind it (drag), the ball in the
+  nebula's pink (neb_tint), stars as the final scaled down. Sheet: outputs/checks/
+  clip_arm1_sheet.png. Checked for box-edge artefacts (none: the only sharp changes move with
+  the ball and the arm).
+- Size/colour options with the arm: outputs/checks/nebula_size_colour_options.png (A now,
+  B bigger, C bigger + colour + teal, D vivid; 0 and 4 s). For Hiten to pick.
+- Option C as a clip too (my pick): configs/shots/full_story_vol_c.toml ->
+  outputs/checks/clip_full_story_vol_c_c1.mp4 (sheet clip_c1_sheet.png): the bigger body frames
+  the scene above and below through ~11 s, teal at the start.
+- Known: the main body leaves the frame by ~4 s as the camera turns to the hole (a bigger
+  body keeps it longer); the arm is a bit brighter than the body; the ball is the old smooth
+  R6.1 run (R7's turbulent cloud will be lumpy).
+- R7: S3 ~25% at 09:28 UTC; ~1.3 days to go (~$10-12), auto power-off. Budget: ~$60 of the
+  $300 credit left (verified); no other cloud work without Hiten's OK. Old nebula-sim disk
+  deletion: asked, no answer yet (do not delete).
+
 ### 2026-11-30 night (Go Attack overnight; Hiten asleep)
 - Hiten's view of the 3D nebula clip: "better progress"; wants (1) bigger + more colourful
   nebula, (2) the ball to BE part of the nebula, ripping/stretching off it, gooey not a snap,
