@@ -23,7 +23,7 @@ exact after every step (what runs, what's uncommitted, what's next).
 
 ## 0. RESUME HERE (live status; update after every step)
 
-### SNAPSHOT 2026-12-01 15:45 PST (Tuesday). Read all of this before doing anything.
+### SNAPSHOT 2026-12-01 16:00 PST (Tuesday) - PAUSED. Read all of this before doing anything.
 
 **What Hiten asked last (2026-12-01 ~12:40):** keep this file SUPER accurate and in depth (he may
 run out of weekly usage and switch accounts; the next session must continue as if nothing
@@ -141,6 +141,23 @@ than the prototype. NOT DONE YET: tests/render/test_nebula_hii.py (density ref v
 reference vs _columns, field properties) -> then the full suite -> commit (nebula_hii.py and
 the director/shot_render changes are committed only after that). Look to improve next: the knob
 is smooth pink (arm material), more dark dust structure, then a clip.
+**PAUSED 2026-12-01 ~16:00 by Hiten ("pause things, I'm gonna close my computer").** State:
+tests/render/test_nebula_hii.py written and passing (5 tests: density Numba = NumPy 1.5e-17,
+light columns = plain march, ambient = smallest side column, field properties, colour table).
+The full suite was started and STOPPED by the pause (not finished). UNCOMMITTED: src/nebula/
+render/nebula_hii.py, tests/render/test_nebula_hii.py, src/nebula/render/nebula_volume.py
+(bake_field / bounds_of refactor), director.py ([nebula_volume] model, [nebula_hii]),
+shot_render.py (model hii), configs/shots/full_story_v2.toml, docs/DECISIONS.md (Nebula v2
+entry). TO RESUME: (1) run the full suite `NUMBA_NUM_THREADS=3 nice -n 5 uv run pytest -q`
+(~45 min); (2) if it passes, commit all of the above; (3) then improve the arm knob's
+texture/colour and dust structure; stills `SHOT=configs/shots/full_story_v2.toml
+NUMBA_NUM_THREADS=3 nice -n 5 uv run python scripts/nebula_stills.py OUT.png 0,3,6 'v2|{}'`; then
+a clip `NUMBA_NUM_THREADS=3 nice -n 5 uv run python scripts/shot_clip.py
+configs/shots/full_story_v2.toml 0 14 width=640 every=2 tag=v2a`. R7 keeps running on the cloud
+by itself (auto power-off when done, ~Wed Dec 2 evening).
+Lesson (AI_LOG): a cleanup `ps | grep [p]ytest | xargs kill` matched its own bash command (whose
+text contained "pytest") and killed itself: never kill by name-matching from a command whose
+own text contains the name (same trap as pkill -f inside ssh).
 
 **Hiten's verdicts so far, in order (so you know what he likes):**
 1. Painted backdrop nebula (sky, at infinity): the blob never comes out of it ("our whole problem
@@ -165,7 +182,7 @@ scripts/nebula_stills.py, scripts/nebula_views.py (moved from the session scratc
 Other branches: `nebula-arm-fixes` (Claude app's arm2 trial, keep), final-gpu-lock, old remotes.
 Last full suite: 561 passed, 29 deselected (~48 min) at 12c0f43.
 
-**Running now:** R7 on Google Cloud (nebula-sim-2). Nothing on the Mac. Last suite: 567 passed (13:52-14:26); committed c9202d2 (physics/photoionization.py + tests + proto script).
+**Running now:** R7 on Google Cloud (nebula-sim-2). Nothing on the Mac (paused). Last suite: 567 passed (13:52-14:26); committed c9202d2 (physics/photoionization.py + tests + proto script).
 
 **R7 (the new production simulation):** folder `~/runs_ph/R7_spin30_mach2_100k` on VM
 `nebula-sim-2` (us-central1-b, c4d-highcpu-8, ~$8/day). 100,027 particles, cloud radius 60,
