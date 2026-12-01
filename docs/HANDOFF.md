@@ -23,7 +23,7 @@ exact after every step (what runs, what's uncommitted, what's next).
 
 ## 0. RESUME HERE (live status; update after every step)
 
-### SNAPSHOT 2026-12-01 15:30 PST (Tuesday). Read all of this before doing anything.
+### SNAPSHOT 2026-12-01 14:15 PST (Tuesday). Read all of this before doing anything.
 
 **What Hiten asked last (2026-12-01 ~12:40):** keep this file SUPER accurate and in depth (he may
 run out of weekly usage and switch accounts; the next session must continue as if nothing
@@ -87,6 +87,13 @@ Current command: `NUMBA_NUM_THREADS=3 nice -n 10 uv run python scripts/proto_neb
 2600.0, "star_lean": 0.3}'` (~55 s). Shape/composition now right; colours flat oversaturated
 magenta, blurry (prototype grid ~177 units). NEXT: colours and grading (less saturation, the
 layered H-alpha/O III/S II mix visible, tone curve like the renderer's), then detail.
+**Colours/grading (13:50-14:15):** the prototype now grades like the renderer (99.5th percentile,
+backdrop.clear_look, frames.tone_map, sRGB) with per-voxel saturation (option "saturation").
+clear_look at 1.3 drew dark seams where pink and teal mix (it subtracts 0.6 c min(RGB): mixed
+colours lose light) -> clarity 0.4 for this nebula (or a luminance-only contrast later). Two
+directions for Hiten: outputs/checks/nebula_v2_colour_directions.png: A mostly pink (log_u_wall
+-3.3, sat 0.75, exp 1.0, clarity 1.3), B pink + teal blended (log_u_wall -2.8, sat 0.85, exp 1.4,
+clarity 0.4; a bit washed out: exposure lower next). Still blurry (prototype grid).
 
 **Hiten's verdicts so far, in order (so you know what he likes):**
 1. Painted backdrop nebula (sky, at infinity): the blob never comes out of it ("our whole problem

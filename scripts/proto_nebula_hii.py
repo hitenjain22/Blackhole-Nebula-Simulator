@@ -65,6 +65,9 @@ CFG = dict(
     arm_head=2.5,  # head density x mean
     arm_lobes=4,  # the arm as a chain of lumps (0: the old tube; arm_r0 / arm_r1 their radii)
     arm_density=0.5,  # the arm's material (x the cloud's mean; less clumpy than the body)
+    saturation=0.75,  # colour strength (0 grey, 1 the line colours)
+    clarity=1.3,  # the renderer's crispness grade for the nebula
+    exposure=1.0,  # display exposure (1: the 99.5th percentile at the tone curve's knee)
     grid=192,
     box_half=11000.0,
     seed=21,
@@ -316,6 +319,9 @@ def main():
     ia = np.clip(np.round((ro3 - lo3[0]) / (lo3[1] - lo3[0])).astype(int), 0, len(lo3) - 1)
     ib = np.clip(np.round((rn2 - ln2[0]) / (ln2[1] - ln2[0])).astype(int), 0, len(ln2) - 1)
     rgb_line = lut[ia, ib]
+    # colour strength (as the painted backdrop's saturation): toward grey at each voxel's luminance
+    yl = rgb_line @ np.array([0.2126, 0.7152, 0.0722])
+    rgb_line = yl[..., None] + cfg["saturation"] * (rgb_line - yl[..., None])
     em = (dens**2 * x_ion)[..., None] * rgb_line
     # dust-scattered starlight (blue): albedo x n x starlight (1/r^2, dust-dimmed)
     from nebula.physics.colour import xyz_to_linear_srgb as x2s
@@ -381,16 +387,20 @@ def main():
         d = (d / np.linalg.norm(d, axis=-1, keepdims=True)).reshape(-1, 3)
         img = _march(c, d, em32, alpha, lo, h, 2.2 * half, h * 0.5)
         tiles.append((name, img, c, f, rr, u, th))
-    k = np.percentile(
-        np.concatenate([t[1] for t in tiles]) @ np.array([0.2126, 0.7152, 0.0722]), 99.7
-    )
+    # grade as the renderer finishes the nebula (nebula_volume.finish_pixel: 99.5th percentile,
+    # backdrop.clear_look, renormalise) and shows the sky (frames.tone_map, sRGB)
+    from nebula.render.backdrop import clear_look
+    from nebula.render.frames import srgb_encode, tone_map
+
+    luma = np.array([0.2126, 0.7152, 0.0722])
+    allimg = np.concatenate([t[1] for t in tiles])
+    k1 = np.percentile(allimg @ luma, 99.5)
+    k2 = np.percentile(clear_look(allimg / k1, cfg["clarity"]) @ luma, 99.5)
     pics = []
     for name, img, c, f, rr, u, th in tiles:
-        y = img / k * 0.8
-        y = y / (1 + y)
-        im = Image.fromarray(
-            (np.clip(y, 0, 1) ** (1 / 2.2) * 255).astype(np.uint8).reshape(H, W, 3)
-        )
+        y = clear_look(img / k1, cfg["clarity"]) / k2
+        y = srgb_encode(np.clip(tone_map(y, cfg["exposure"]), 0.0, 1.0))
+        im = Image.fromarray((y * 255).astype(np.uint8).reshape(H, W, 3))
         b = blob - c
         z = b @ f
         if z > 0:
