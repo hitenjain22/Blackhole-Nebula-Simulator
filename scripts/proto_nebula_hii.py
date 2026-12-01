@@ -44,6 +44,8 @@ CFG = dict(
     lobe_spread=1.1,  # how far out (x the main radius)
     lobe_side=1.2,  # sideways share of the lobes' offsets (spreads it up/down/across the frame)
     lump=0.35,  # edge lumpiness (fraction of the radius)
+    edge_fine=0.5,  # fine turbulence in the edge (wispy, ragged rims)
+    edge_w=0.12,  # edge softness (fraction of the radius; smaller = crisper)
     star=None,  # the cluster (None: inside the main lobe, toward the camera and the arm)
     star_lean=1.0,  # how much the cluster leans toward the arm (0: toward the camera only)
     star_depth=0.45,  # how far out from the main lobe's centre (x its radius)
@@ -82,7 +84,7 @@ def _sm(z):
 
 @njit(cache=True)
 def _density(x, y, z, cx, cy, cz, ra, rb, rc, lumpa, sx, sy, sz, cav, bx, by, bz, scale, sig, warp,
-             ar0, ar1, ahead, sd, lobes, arm_lobes, arm_den):  # fmt: skip
+             ar0, ar1, ahead, sd, lobes, arm_lobes, arm_den, edge_fine, edge_w):  # fmt: skip
     """Density (units of the cloud's mean) at a world point: a lumpy ellipsoidal cloud complex,
     lognormal turbulence, a hollow round the cluster, an arm from the cloud's edge to the blob."""
     px, py, pz = x / scale, y / scale, z / scale
@@ -93,13 +95,14 @@ def _density(x, y, z, cx, cy, cz, ra, rb, rc, lumpa, sx, sy, sz, cav, bx, by, bz
     turb = _fbm(qx * 1.5, qy * 1.5, qz * 1.5, 6, sd + 5)
     lump = _fbm(qx * 0.5 + 5.0, qy * 0.5 + 5.0, qz * 0.5 + 5.0, 3, sd + 4)
     body = 0.0
-    edge = 1.0 - lumpa + 2.0 * lumpa * lump
+    # ragged, wispy edges: the big lumps plus the fine turbulence
+    edge = 1.0 - lumpa + 2.0 * lumpa * lump + edge_fine * (turb - 0.5)
     for k in range(lobes.shape[0]):  # lobe k: centre (0-2), radii (3-5)
         ex = (x - lobes[k, 0]) / lobes[k, 3]
         ey = (y - lobes[k, 1]) / lobes[k, 4]
         ez = (z - lobes[k, 2]) / lobes[k, 5]
         re = math.sqrt(ex * ex + ey * ey + ez * ez)
-        body = max(body, 1.0 - _sm((re - edge) / 0.25))
+        body = max(body, 1.0 - _sm((re - edge) / edge_w))
     dx, dy, dz = x - sx, y - sy, z - sz
     rs = math.sqrt(dx * dx + dy * dy + dz * dz)
     hollow = _sm((rs - cav * (0.75 + 0.5 * lump)) / (0.35 * cav))
@@ -110,7 +113,7 @@ def _density(x, y, z, cx, cy, cz, ra, rb, rc, lumpa, sx, sy, sz, cav, bx, by, bz
         ey = (y - arm_lobes[k, 1]) / arm_lobes[k, 4]
         ez = (z - arm_lobes[k, 2]) / arm_lobes[k, 5]
         re = math.sqrt(ex * ex + ey * ey + ez * ez)
-        arm = max(arm, 1.0 - _sm((re - edge) / 0.25))
+        arm = max(arm, 1.0 - _sm((re - edge) / edge_w))
     if arm > 0.0:
         s2 = 0.35 * sig
         n = max(n, arm * arm_den * math.exp(s2 * (turb - 0.5) * 4.0 - 0.5 * s2 * s2))
@@ -292,7 +295,8 @@ def main():
             star[2], cfg["cavity"], blob[0], blob[1], blob[2], cfg["scale"], cfg["sigma_ln"],
             cfg["warp"], 0.0 if cfg["arm_lobes"] > 0 else cfg["arm_r0"], cfg["arm_r1"],
             cfg["arm_head"], int(cfg["seed"]),
-            lobes, arm_l, float(cfg["arm_density"]))  # fmt: skip
+            lobes, arm_l, float(cfg["arm_density"]), float(cfg["edge_fine"]),
+            float(cfg["edge_w"]))  # fmt: skip
     dens = _density_grid(lo, h, nn, args)
     col, dcol = _light(dens, lo, h, star[0], star[1], star[2], 160)
     print("density + light", round(time.time() - t0, 1), "s", flush=True)

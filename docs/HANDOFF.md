@@ -23,7 +23,7 @@ exact after every step (what runs, what's uncommitted, what's next).
 
 ## 0. RESUME HERE (live status; update after every step)
 
-### SNAPSHOT 2026-12-01 14:20 PST (Tuesday). Read all of this before doing anything.
+### SNAPSHOT 2026-12-01 14:45 PST (Tuesday). Read all of this before doing anything.
 
 **What Hiten asked last (2026-12-01 ~12:40):** keep this file SUPER accurate and in depth (he may
 run out of weekly usage and switch accounts; the next session must continue as if nothing
@@ -100,6 +100,19 @@ rims from the ambient bath, blue dust-scattered haze near the cluster, gold wher
 exposure down (B was washed out), texture/realism (finer grid, finer turbulence octaves,
 curl-noise-style wisps, dust lanes in front). He said he will run out of usage soon: keep this
 snapshot exact after every step.
+**After the decision (14:20-14:45):** added options edge_fine (fine turbulence in the lobes'
+edges: ragged rims) 0.5 and edge_w (edge softness) 0.12; grid 256 over box_half 15,000 (~117-unit
+cells, ~2.5 min per run). Current best command (outputs/checks/nebula_v2_proto_5.png):
+`NUMBA_NUM_THREADS=3 nice -n 10 uv run python scripts/proto_nebula_hii.py OUT.png '{"centre":
+[11930.0, -2830.0, 429.0], "radii": [6000.0, 6000.0, 5000.0], "lobes": 7, "lobe_spread": 1.0,
+"arm_r0": 1400.0, "arm_r1": 800.0, "cavity": 2600.0, "star_lean": 0.3, "log_u_wall": -2.8,
+"saturation": 0.85, "clarity": 0.4, "scatter": 0.3, "grid": 256, "box_half": 15000.0,
+"exposure": 0.6, "dust": 9.0, "arm_density": 0.8}'`. Body: good ragged texture, pink/teal blend.
+PROBLEM: arm_density 0.8 with the smooth arm material (lognormal sigma x 0.35) makes the arm a
+big smooth bright pink "balloon" (fake). Fix next: arm material as clumpy as the body but with
+a density floor so it stays connected (sigma x ~0.7, density ~0.5), smaller lumps (r0 ~1100,
+r1 ~700). Then: dust lanes (dust 9 still shows few dark lanes: need dense neutral filaments in
+front of the glow), then the production module (bake into nebula_volume format, two levels).
 
 **Hiten's verdicts so far, in order (so you know what he likes):**
 1. Painted backdrop nebula (sky, at infinity): the blob never comes out of it ("our whole problem
