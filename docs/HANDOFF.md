@@ -23,7 +23,7 @@ exact after every step (what runs, what's uncommitted, what's next).
 
 ## 0. RESUME HERE (live status; update after every step)
 
-### SNAPSHOT 2026-12-01 14:45 PST (Tuesday). Read all of this before doing anything.
+### SNAPSHOT 2026-12-01 15:30 PST (Tuesday). Read all of this before doing anything.
 
 **What Hiten asked last (2026-12-01 ~12:40):** keep this file SUPER accurate and in depth (he may
 run out of weekly usage and switch accounts; the next session must continue as if nothing
@@ -69,6 +69,24 @@ left, ball at its tip, empty space to the hole; cameras stay >= 2.19 ellipsoid r
 still too small in frame (most of it off to the right), blurry (prototype grid ~135 units), blob-
 like shapes. Next: bigger and spread up/down in the frame, then colours/grading, then detail
 (curl-noise wisps, fine level), then the production module.
+**Hiten ~14:50:** "at 0 seconds it shouldn't look like there is something elongating ... that
+should be something that starts to form" -> the arm at t = 0 is a rounded knob, not a tapered
+spike; the drag forms the elongation over time. Prototype iterations (outputs/checks/
+nebula_v2_proto_3.png = current): tapered tube -> straight-sided stub (looked boxy) -> knobbly
+chain of 4 lumpy ellipsoid lumps (radius 1400 -> 800, jittered) from the main lobe's surface to
+the blob (the blob in the last lump's outer part). The arm was dark: diagnosis printed along
+centre -> blob (proto option "diag": 1): (a) the cluster's hollow (radius 4200) ate the main lobe
+and the arm's root -> cavity 2600, star_lean 0.3 (mostly toward the camera); (b) the arm used the
+body's very clumpy lognormal (sigma 2.2: median density ~0.09) -> arm lumps use their own smoother
+material (sigma x 0.35, arm_density 0.5) and no hollow -> arm glow 0.02-0.05 vs body median 0.054.
+Added an ambient light bath (the galaxy's UV): a lit skin ``amb_depth`` 250 deep on every outer
+surface (min of 6 axis columns), low ionization (log_u_amb -3.8: red rims), amb_gain 0.7.
+Current command: `NUMBA_NUM_THREADS=3 nice -n 10 uv run python scripts/proto_nebula_hii.py OUT.png
+'{"log_u_wall": -3.3, "centre": [11930.0, -2830.0, 429.0], "radii": [6000.0, 6000.0, 5000.0],
+"lobes": 7, "lobe_spread": 1.0, "box_half": 17000.0, "arm_r0": 1400.0, "arm_r1": 800.0, "cavity":
+2600.0, "star_lean": 0.3}'` (~55 s). Shape/composition now right; colours flat oversaturated
+magenta, blurry (prototype grid ~177 units). NEXT: colours and grading (less saturation, the
+layered H-alpha/O III/S II mix visible, tone curve like the renderer's), then detail.
 
 **Hiten's verdicts so far, in order (so you know what he likes):**
 1. Painted backdrop nebula (sky, at infinity): the blob never comes out of it ("our whole problem
