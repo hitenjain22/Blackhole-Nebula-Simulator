@@ -27,7 +27,8 @@ outputs/checks/nebula_v2_proto_6.png):
   each point's luminance.
 - Light per unit length: j = n^2 x rgb_lines + scatter n T_dust (cavity / r)^2 rgb_reflection x
   (mean line light / mean scattered light on the grid), T_dust = exp(-kappa dust column);
-  absorption alpha = kappa n, kappa = dust / cavity. Stored x SCALE (values O(1)-O(100)).
+  absorption alpha = kappa n (1 + dust_lanes S^6), kappa = dust / cavity, S = 1 - |2 fBm - 1|
+  (thin dusty sheets: dark lanes; 0 = off). Stored x SCALE (values O(1)-O(100)).
 
 Two copies of the density: ``density_reference`` (NumPy) and ``_density_fast`` (Numba); the
 light grids have a plain-Python reference for single voxels (``light_reference``); tests:
@@ -83,6 +84,8 @@ class HiiConfig:
     arm_sigma: float = 0.7
     arm_floor: float = 0.3
     saturation: float = 0.85
+    dust_lanes: float = 0.0  # extra dust in thin sheets (dark lanes): kappa x (1 + this x sheets)
+    lane_scale: float = 0.6  # their noise frequency (x the base noise's)
     light_grid: int = 192
     light_steps: int = 160
     seed: int = 21
@@ -479,7 +482,14 @@ def field(x: np.ndarray, cfg: HiiConfig, lay: Layout, lit: Light) -> np.ndarray:
     sl = ns * np.exp(-kappa * dcol) * (cfg.cavity / r) ** 2
     j = j + (cfg.scatter * lit.scatter_norm * sl)[:, None] * reflection_rgb()
     out[some, :3] = j
-    out[some, 3] = kappa * ns
+    k_eff = kappa * ns
+    if cfg.dust_lanes > 0.0:
+        # thin dusty sheets: 1 - |2 fBm - 1| is near 1 on them, and the 6th power thins them
+        q = xs / cfg.scale * cfg.lane_scale
+        sheet = (1.0 - np.abs(2.0 * _fbm_ref(q[:, 0] + 61.0, q[:, 1] + 61.0, q[:, 2] + 61.0, 4,
+                                             cfg.seed + 9) - 1.0)) ** 6  # fmt: skip
+        k_eff = k_eff * (1.0 + cfg.dust_lanes * sheet)
+    out[some, 3] = k_eff
     return out * SCALE
 
 

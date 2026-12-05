@@ -5,7 +5,8 @@ stills match the clips.
 
     uv run python scripts/nebula_stills.py OUT.png 0,3,5 'label|{"stars": {...}, "vol": {...}}' ...
 
-"stars" overrides [stars] (backdrop_* = the nebula recipe), "vol" overrides [nebula_volume].
+"stars" overrides [stars] (backdrop_* = the nebula recipe), "vol" overrides [nebula_volume],
+"hii" overrides [nebula_hii] (Nebula v2).
 Shot: SHOT env var or configs/shots/full_story_vol.toml. Run heavy jobs with
 NUMBA_NUM_THREADS=3 nice -n 5 (a 4-thread Numba job froze the Mac's display once, AI_LOG).
 """
@@ -37,6 +38,7 @@ for spec in sys.argv[3:]:
         shot,
         stars={**shot.stars, **ov.get("stars", {})},
         nebula_volume={**shot.nebula_volume, **ov.get("vol", {})},
+        nebula_hii={**(shot.nebula_hii or {}), **ov.get("hii", {})},
     )
     tl = Timeline.from_sources(shot.sources, ROOT / "runs")
     plan = plan_frames(shot, tl)

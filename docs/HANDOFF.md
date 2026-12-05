@@ -23,6 +23,38 @@ exact after every step (what runs, what's uncommitted, what's next).
 
 ## 0. RESUME HERE (live status; update after every step)
 
+### UPDATE 2026-12-04 18:15 PST: HITEN REJECTED NEBULA v2's LOOK and set the new direction.
+His words (on outputs/checks/nebula_v2_real_2.png): "they are kind of cartoonish and look kinda
+wack. I like the super old pink one in the sense where it genuinely looks like a nebula. I also
+don't like how the teal and pink mix here because it looks like a water painting ... why is it
+not possible to just model like the old one exactly but just make it 3D"; then (after my
+options): "I do like that, but just have it look like a part of the nebula is out, not ... something
+sticking out awkwardly ... have the stretch be nice and natural ... you know how to paint a real
+one, now just make that 3D". DECISION: **"Nebula layers"**: the painted backdrop (backdrop.py,
+full_story_slow's settings: the look he loves) split into its N_STEPS = 3 layers, each placed as a
+curved sheet (spherical shell round the opening camera, the eye) at its own depth; layer 0 at the
+blob's depth so the ball sits in the painting's own hook/knot (no separate arm); from the eye the
+sheets reproduce the painting exactly (emission bump of layer k over [rho_k - w, rho_k], its
+absorption bump just behind over [rho_k, rho_k + w], raised-cosine bumps of unit integral, layers
+spaced >= 2w apart); parallax as the camera moves; the drag stretches only the material round the
+ball. Storage: separable: 3 angular maps at the painting's resolution (~0.09 deg; ~80 MB) in the
+nebula texture (depth 3) + analytic bumps in the shader (a 3D voxel volume at that resolution
+would need ~600 MB). Work so far (uncommitted): backdrop.py layer_terms_reference /
+layer_terms_fast (radiance_* now composite them; test_backdrop passes). Next: render/
+nebula_layers.py (Layers, bake maps, sample, step limit, finish = the painting's own
+normalization), shader layer mode + CPU reference + GPU tests, [nebula_volume] model = "layers",
+stills, clip. Nebula v2 (nebula_hii.py) stays in the repo, unused.
+
+### UPDATE 2026-12-04 17:50 PST: suite 572 passed -> Nebula v2 COMMITTED 4267ee3 and PUSHED (origin
+main, includes everything since 1d26f07). R7 converting on the Mac (background): `uv run --with
+sarracen --with scikit-learn python scripts/ph_to_snapshots.py runs/phantom_raw/R7_spin30_mach2_100k
+R7_spin30_mach2_100k` -> runs/R7_spin30_mach2_100k (if interrupted: delete that folder and rerun;
+the script refuses a non-empty output folder, rule 8). Uncommitted (since 4267ee3): nebula_hii
+dust_lanes / lane_scale options (absorption x (1 + dust_lanes S^6) in thin noise sheets; default
+0), scripts/nebula_stills.py "hii" overrides, AI_LOG line (zsh $H:r). Rendering
+outputs/checks/nebula_v2_real_2.png: rows 0/3/6 s, columns "now" vs "improved" (hii overrides
+arm_floor 0.12, arm_density 1.0, arm_sigma 0.85, dust_lanes 6.0).
+
 ### UPDATE 2026-12-04 16:50 PST (Friday): Hiten back ("continue with anything that needs to be done
 ... perfectly with no mistakes"). No other session ran since the pause (no new commits). All 3 VMs
 are TERMINATED. **R7 FINISHED ALL 4 STAGES** (Hiten OK'd a 5-min boot to check, "yes, check R7";

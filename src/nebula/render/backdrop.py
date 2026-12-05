@@ -54,7 +54,7 @@ luminance raised to the power 1 + CLEAR_POW c (dim fill darker, bright wisps kep
 the result scaled back to the 99.5th-percentile normalization.
 
 Two copies of the march: ``radiance_reference`` (plain vectorized NumPy, the readable original)
-and ``_radiance_fast`` (Numba, rays in parallel); tests/render/test_backdrop.py checks they agree.
+and ``_layer_terms_fast`` (Numba, rays in parallel); tests/render/test_backdrop.py checks they agree.
 """
 
 from __future__ import annotations
@@ -216,7 +216,22 @@ def _smooth_ref(z):
 
 def radiance_reference(d: np.ndarray, cfg: BackdropConfig) -> np.ndarray:
     """Unnormalized linear RGB (n, 3) along directions d (n, 3) (module notes; the readable
-    original of _radiance_fast)."""
+    original of radiance_fast): the layers of layer_terms_reference composited front to back,
+    I = sum_k T_k em_k, T_0 = 1, T_k+1 = T_k exp(-ab_k)."""
+    em, ab = layer_terms_reference(d, cfg)
+    out = np.zeros(em.shape[1:])
+    trans = np.ones(em.shape[1])
+    for k in range(N_STEPS):
+        out += trans[:, None] * em[k]
+        trans = trans * np.exp(-ab[k])
+    return out
+
+
+def layer_terms_reference(d: np.ndarray, cfg: BackdropConfig):
+    """The painting's layers along directions d (n, 3): (em (N_STEPS, n, 3), ab (N_STEPS, n)),
+    em_k = ds (g_k col_k + e_k kcol_k) the light of layer k and ab_k = (kd_k + 0.25 g_k) OPACITY
+    ds its optical depth, ds = 1 / N_STEPS (module notes; render/nebula_layers.py puts each
+    layer at its own depth)."""
     pink, teal = line_colours()
     rot = _frame(cfg)
     sd = cfg.seed
@@ -249,8 +264,8 @@ def radiance_reference(d: np.ndarray, cfg: BackdropConfig) -> np.ndarray:
         kn = KNOT_SCALE * cfg.knot * np.exp(-0.5 * (ka / np.radians(cfg.knot_width_deg)) ** 2)
     core = np.exp(-0.5 * (theta / (0.6 * sig)) ** 2)
     ds = 1.0 / N_STEPS
-    out = np.zeros((len(dl), 3))
-    trans = np.ones(len(dl))
+    em = np.zeros((N_STEPS, len(dl), 3))
+    ab = np.zeros((N_STEPS, len(dl)))
     for k in range(N_STEPS):
         sh = k * LAYER_SHIFT
         px, py, pz = FREQ * dl[:, 0] + sh, FREQ * dl[:, 1] + sh, FREQ * dl[:, 2] + sh
@@ -275,13 +290,13 @@ def radiance_reference(d: np.ndarray, cfg: BackdropConfig) -> np.ndarray:
         col = (1.0 - w)[:, None] * pink + w[:, None] * teal
         col = 1.0 + cfg.saturation * (col - 1.0)
         kcol = col + cfg.knot_white * (1.0 - col)
-        out += (trans * ds)[:, None] * (g[:, None] * col + e[:, None] * kcol)
-        trans = trans * np.exp(-(kd + 0.25 * g) * OPACITY * ds)
-    return out
+        em[k] = ds * (g[:, None] * col + e[:, None] * kcol)
+        ab[k] = (kd + 0.25 * g) * OPACITY * ds
+    return em, ab
 
 
 # --------------------------------------------------------------------------- fast (Numba)
-# Mirrors radiance_reference line for line (rule 2; tests/render/test_backdrop.py).
+# Mirrors layer_terms_reference line for line (rule 2; tests/render/test_backdrop.py).
 
 
 @njit(cache=True, inline="always")
@@ -331,10 +346,11 @@ def _smooth(z):
 
 
 @njit(cache=True, parallel=True)
-def _radiance_fast(dl, sig, aspect, ca, sa, ta, tn, arc, tw_w, dust, teal_bias, sat, sd, pink,
-                   teal, knot, knot_w, knot_white, kv):  # fmt: skip
+def _layer_terms_fast(dl, sig, aspect, ca, sa, ta, tn, arc, tw_w, dust, teal_bias, sat, sd, pink,
+                      teal, knot, knot_w, knot_white, kv):  # fmt: skip
     n = dl.shape[0]
-    out = np.zeros((n, 3))
+    em = np.zeros((N_STEPS, n, 3))
+    ab = np.zeros((N_STEPS, n))
     ds = 1.0 / N_STEPS
     for i in prange(n):
         c = min(max(dl[i, 2], -1.0), 1.0)
@@ -370,7 +386,6 @@ def _radiance_fast(dl, sig, aspect, ca, sa, ta, tn, arc, tw_w, dust, teal_bias, 
                     BODY_FREQ * dl[i, 2] + 5.0, 3, sd + 900)  # fmt: skip
         m = _smooth((body * (0.4 + 1.2 * lump) - BODY_LO) / (BODY_HI - BODY_LO))
         core = np.exp(-0.5 * (theta / (0.6 * sig)) ** 2)
-        trans = 1.0
         for k in range(N_STEPS):
             sh = k * LAYER_SHIFT
             px, py, pz = FREQ * dl[i, 0] + sh, FREQ * dl[i, 1] + sh, FREQ * dl[i, 2] + sh
@@ -396,25 +411,37 @@ def _radiance_fast(dl, sig, aspect, ca, sa, ta, tn, arc, tw_w, dust, teal_bias, 
                 col = (1.0 - w) * pink[ch] + w * teal[ch]
                 col = 1.0 + sat * (col - 1.0)
                 kcol = col + knot_white * (1.0 - col)
-                out[i, ch] += trans * ds * (g * col + e * kcol)
-            trans *= np.exp(-(kd + 0.25 * g) * OPACITY * ds)
-    return out
+                em[k, i, ch] = ds * (g * col + e * kcol)
+            ab[k, i] = (kd + 0.25 * g) * OPACITY * ds
+    return em, ab
 
 
 def radiance_fast(d: np.ndarray, cfg: BackdropConfig) -> np.ndarray:
     """radiance_reference, fast (Numba; rays in parallel; skips directions where the body,
-    the wake and the knot are all below 1e-4, which the reference marches to ~0)."""
+    the wake and the knot are all below 1e-4, which the reference marches to ~0): the layers of
+    layer_terms_fast composited front to back."""
+    em, ab = layer_terms_fast(d, cfg)
+    out = np.zeros(em.shape[1:])
+    trans = np.ones(em.shape[1])
+    for k in range(N_STEPS):
+        out += trans[:, None] * em[k]
+        trans = trans * np.exp(-ab[k])
+    return out
+
+
+def layer_terms_fast(d: np.ndarray, cfg: BackdropConfig):
+    """layer_terms_reference, fast (Numba; rays in parallel; zero where radiance_fast skips)."""
     pink, teal = line_colours()
     rot = _frame(cfg)
     dl = np.ascontiguousarray(np.asarray(d, float) @ rot.T)
     ta, tn, arc = _trail(cfg, rot)
     ang = np.radians(cfg.angle_deg)
-    return _radiance_fast(dl, float(np.radians(cfg.size_deg)), float(cfg.aspect),
-                          float(np.cos(ang)), float(np.sin(ang)), ta, tn, float(arc),
-                          float(np.radians(cfg.trail_width_deg)), float(cfg.dust),
-                          float(cfg.teal), float(cfg.saturation), int(cfg.seed), pink, teal,
-                          float(cfg.knot), float(np.radians(cfg.knot_width_deg)),
-                          float(cfg.knot_white), _knot_dir(cfg, rot, ta))  # fmt: skip
+    return _layer_terms_fast(dl, float(np.radians(cfg.size_deg)), float(cfg.aspect),
+                             float(np.cos(ang)), float(np.sin(ang)), ta, tn, float(arc),
+                             float(np.radians(cfg.trail_width_deg)), float(cfg.dust),
+                             float(cfg.teal), float(cfg.saturation), int(cfg.seed), pink, teal,
+                             float(cfg.knot), float(np.radians(cfg.knot_width_deg)),
+                             float(cfg.knot_white), _knot_dir(cfg, rot, ta))  # fmt: skip
 
 
 # --------------------------------------------------------------------------- the baked sky layer
