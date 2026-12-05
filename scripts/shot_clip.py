@@ -95,6 +95,9 @@ for i in frames:
     t_start = time.perf_counter()
     img = r.frame(i)
     iio.imwrite(out / f"{i:05d}.png", img)
+    live = ROOT / "outputs/checks" / f"frames_{tag}"  # for Hiten to watch as they come
+    live.mkdir(parents=True, exist_ok=True)
+    iio.imwrite(live / f"{i:05d}.png", img)
     imgs.append(img)
     print(f"frame {i} ({i / fps:.2f} s): {time.perf_counter() - t_start:.0f} s", flush=True)
 video = ROOT / "outputs/checks" / f"clip_{shot.name}_{tag}.mp4"

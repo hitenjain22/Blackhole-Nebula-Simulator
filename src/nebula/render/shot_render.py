@@ -189,7 +189,12 @@ def backdrop_config(stars: dict) -> BackdropConfig | None:
                           knot_width_deg=float(stars["backdrop_knot_width"]),
                           knot_white=float(stars["backdrop_knot_white"]),
                           knot_at=tuple(float(v) for v in stars["backdrop_knot_at"])
-                          or None, clarity=float(stars["backdrop_clarity"]))  # fmt: skip
+                          or None, clarity=float(stars["backdrop_clarity"]),
+                          edge_lobe=float(stars["backdrop_edge_lobe"]),
+                          edge_width_deg=float(stars["backdrop_edge_width"]),
+                          edge_soft_deg=float(stars["backdrop_edge_soft"]),
+                          edge_margin_deg=float(stars["backdrop_edge_margin"]),
+                          edge_rag_deg=float(stars["backdrop_edge_rag"]))  # fmt: skip
 
 
 LOOK_FADE_SETTINGS = ("haze_cut", "near_fade")  # [nebula] keys for the model (march.look_fade)
@@ -582,6 +587,25 @@ class ShotRenderer:
                                    arm_carve=float(nv["arm_carve"]),
                                    knot_gain=float(nv["knot_gain"]),
                                    arm_wobble=float(nv["arm_wobble"]))  # fmt: skip
+            if nv["model"] == "layers":  # the painting's own layers as sheets (nebula_layers)
+                from nebula.render import nebula_layers as NL
+
+                bc = backdrop_config(self.stars)
+                lcfg = NL.LayersConfig(eye=vcfg.eye, blob=vcfg.blob,
+                                       spacing=float(nv["layers_spacing"]),
+                                       width=float(nv["layers_width"]),
+                                       texel_deg=float(nv["layers_texel"]),
+                                       ball_sheet=int(nv["layers_ball_sheet"]),
+                                       wave=float(nv["layers_wave"]),
+                                       thick=float(nv["layers_thick"]),
+                                       wave_deg=float(nv["layers_wave_deg"]))  # fmt: skip
+                vol = NL.bake(bc, lcfg)
+                fin = NL.finish_constants(bc, self._sky_level, bc.clarity)
+                print(f"  nebula layers: {vol.dims} texels x {vol.maps.shape[0]}, "
+                      f"{vol.maps.nbytes / 1e6:.0f} MB, sheets at rho {np.round(vol.rho)}, "
+                      f"k1 {fin.k1:.3g}, k2 {fin.k2:.3g}", flush=True)  # fmt: skip
+                self._vol = (vol if self.rot is None else vol.turned(self.rot), fin)
+                return self._vol
             if nv["model"] == "hii":  # Nebula v2 (render/nebula_hii.py)
                 from nebula.render import nebula_hii as NH
 

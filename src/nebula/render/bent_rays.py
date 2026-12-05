@@ -134,9 +134,10 @@ def _march_with_nebula(textures, model, pts, status, spin):
     """march_bent_ray with the 3D backdrop nebula (model.nebula; gas_march.wgsl #if NEB):
     (I, T, status, n, neb). An escaped ray still transparent continues straight beyond the grid
     (nebula_volume.march_tail) from its last point along its last chord of non-zero length."""
-    from nebula.render import nebula_volume
+    from nebula.render import nebula_layers, nebula_volume
 
     vol = model.nebula[0]
+    nv = nebula_layers if isinstance(vol, nebula_layers.Layers) else nebula_volume
     drag = model.nebula[2] if len(model.nebula) > 2 else None
     intensity, transmission, n, neb = 0.0, 1.0, 0, np.zeros(3)
     for a, b in zip(pts[:-1], pts[1:], strict=True):
@@ -151,8 +152,8 @@ def _march_with_nebula(textures, model, pts, status, spin):
         nonzero = np.flatnonzero(np.any(chords != 0.0, axis=1))
         if len(nonzero):
             e = chords[nonzero[-1]] / np.linalg.norm(chords[nonzero[-1]])
-            neb, transmission, _ = nebula_volume.march_tail(vol, pts[-1], e, neb, transmission,
-                                                            T_STOP, drag)  # fmt: skip
+            neb, transmission, _ = nv.march_tail(vol, pts[-1], e, neb, transmission, T_STOP,
+                                                 drag)  # fmt: skip
     return intensity, transmission, status, n, neb
 
 

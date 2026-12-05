@@ -712,10 +712,12 @@ def march_segment(textures, model, a, b, intensity=0.0, transmission=1.0, curved
     rel = getattr(model, "relativistic", False)
     vol = None
     if neb is not None:
-        from nebula.render import nebula_volume
+        from nebula.render import nebula_layers, nebula_volume
 
         vol = model.nebula[0]
         drag = model.nebula[2] if len(model.nebula) > 2 else None  # render/nebula_drag.py
+        # the painted layers (render/nebula_layers.py) or the baked volume: the same steps
+        nv = nebula_layers if isinstance(vol, nebula_layers.Layers) else nebula_volume
         neb = np.asarray(neb, float)
     if rel and np.ndim(intensity) == 0:
         intensity = np.full(model.channels, float(intensity))
@@ -741,7 +743,7 @@ def march_segment(textures, model, a, b, intensity=0.0, transmission=1.0, curved
         ds = min(ds, STEP_FRACTION * cell_size(textures, p + ds * e))
         ds = min(ds, brick_step_limit(textures, p, e))
         if vol is not None:
-            ds = min(ds, nebula_volume.step_limit(vol, p, drag))
+            ds = min(ds, nv.step_limit(vol, p, drag))
         mid = p + 0.5 * ds * e
         lr, lt = sample(textures, mid)
         r_mid = float(np.sqrt(mid @ mid))
@@ -768,7 +770,7 @@ def march_segment(textures, model, a, b, intensity=0.0, transmission=1.0, curved
             if dtau > 0.0:
                 intensity, transmission = transfer_step(intensity, transmission, src, dtau)
         if vol is not None:
-            neb, transmission = nebula_volume.nebula_step(vol, mid, ds, neb, transmission,
+            neb, transmission = nv.nebula_step(vol, mid, ds, neb, transmission,
                                                           drag)  # fmt: skip
         if s <= s_disc < s + ds:
             hit = model.disc_source_and_tau(a + s_disc * e, e)

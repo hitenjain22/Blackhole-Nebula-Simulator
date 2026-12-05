@@ -15,6 +15,11 @@ Per direction d (computed once):
            body = exp(-(X^2 / size^2 + Y^2 / (aspect size)^2) / 2)
   mask     m = smoothstep((body (0.4 + 1.2 fbm(BODY_FREQ d + 5)) - BODY_LO) / (BODY_HI - BODY_LO))
            (3 octaves): a solid, lumpy-edged cloud, connected because the smooth body dominates
+  edge     (edge_lobe > 0; needs knot_at) b = the knot's (X, Y) unturned, u = b / |b|, along =
+           (x, y) . u, across = (x, y) . u_perp; tip = |b| + edge_margin - edge_lobe (1 -
+           exp(-across^2 / 2 edge_width^2)) + edge_rag (2 fbm(EDGE_FREQ d + 3) - 1) (3 octaves);
+           body *= 1 - smoothstep((along - tip + soft) / 2 soft): the cloud ends just past the
+           ball, which is the tip of a lobe (Hiten 2026-12-04)
   wake     on the great circle from ``trail_from`` (s = 0) to ``trail_to`` (s = 1), delta = the
            angle off it: t = exp(-delta^2 / 2 (w (1 - s/2))^2) smoothstep((s + 0.15) / 0.15)
            (1 - smoothstep((s - 0.55) / 0.45)), w = ``trail_width``; 0 without a trail
@@ -78,6 +83,7 @@ BODY_HI = 0.45
 TRAIL_GAIN = 0.06
 STREAK_ALONG = 6.0
 STREAK_PERP = 1.2
+EDGE_FREQ = 3.0  # the edge's raggedness
 KNOT_SCALE = 0.05  # knot = 1: about as bright as the brightest filaments
 GAS_POW = 2.0
 DUST_CUT = 0.45
@@ -105,6 +111,15 @@ class BackdropConfig:
     saturation: float = 0.7  # colour strength (0 = grey, 1 = the line colours)
     seed: int = 11
     clarity: float = 0.0  # crisper look after the bake (0 = none; clear_look)
+    # the cloud's edge at the ball (Hiten 2026-12-04: the ball "needs to come from the left most
+    # edge of the nebula"): the body is cut beyond a soft, ragged edge just past the knot (the
+    # ball), receding by edge_lobe deg away from the ball's line, so the ball is the tip of a
+    # lobe; 0 = no cut
+    edge_lobe: float = 0.0
+    edge_width_deg: float = 6.0  # the lobe's half-width (Gaussian sigma across the ball's line)
+    edge_soft_deg: float = 2.0  # the edge's softness
+    edge_margin_deg: float = 1.5  # the edge's tip, past the ball
+    edge_rag_deg: float = 0.0  # the edge's raggedness (noise amplitude)
 
 
 def _gamut_colour(rgb: np.ndarray) -> np.ndarray:
@@ -156,6 +171,16 @@ def _trail(cfg: BackdropConfig, rot: np.ndarray):
 def _knot_dir(cfg: BackdropConfig, rot: np.ndarray, ta: np.ndarray) -> np.ndarray:
     """The knot's direction in the nebula's frame (knot_at, else the wake's start ta)."""
     return ta if cfg.knot_at is None else rot @ _sky(*cfg.knot_at)
+
+
+def _knot_xy(cfg: BackdropConfig, rot: np.ndarray) -> tuple[float, float]:
+    """The knot's (X, Y) (azimuthal equidistant about the centre, unturned): the edge's ball."""
+    if cfg.knot_at is None:
+        raise ValueError("backdrop edge_lobe needs knot_at (the ball's direction)")
+    kv = rot @ _sky(*cfg.knot_at)
+    th = float(np.arccos(np.clip(kv[2], -1.0, 1.0)))
+    s = float(np.hypot(kv[0], kv[1]))
+    return th * kv[0] / s, th * kv[1] / s
 
 
 def _frame(cfg: BackdropConfig) -> np.ndarray:
@@ -244,6 +269,19 @@ def layer_terms_reference(d: np.ndarray, cfg: BackdropConfig):
     xr, yr = ca * x + sa * y, -sa * x + ca * y
     sig = np.radians(cfg.size_deg)
     body = np.exp(-0.5 * ((xr / sig) ** 2 + (yr / (cfg.aspect * sig)) ** 2))
+    if cfg.edge_lobe > 0.0:
+        bx, by = _knot_xy(cfg, rot)
+        bl = np.hypot(bx, by)
+        ux, uy = bx / bl, by / bl
+        along, across = x * ux + y * uy, -x * uy + y * ux
+        rag = _fbm_ref(EDGE_FREQ * dl[:, 0] + 3.0, EDGE_FREQ * dl[:, 1] + 3.0,
+                       EDGE_FREQ * dl[:, 2] + 3.0, 3, sd + 1100)  # fmt: skip
+        tip = (bl + np.radians(cfg.edge_margin_deg)
+               - np.radians(cfg.edge_lobe) * (1.0 - np.exp(-0.5 * (across / np.radians(
+                   cfg.edge_width_deg)) ** 2))
+               + np.radians(cfg.edge_rag_deg) * (2.0 * rag - 1.0))  # fmt: skip
+        soft = np.radians(cfg.edge_soft_deg)
+        body = body * (1.0 - _smooth_ref((along - tip + soft) / (2.0 * soft)))
     lump = _fbm_ref(BODY_FREQ * dl[:, 0] + 5.0, BODY_FREQ * dl[:, 1] + 5.0,
                     BODY_FREQ * dl[:, 2] + 5.0, 3, sd + 900)  # fmt: skip
     m = _smooth_ref((body * (0.4 + 1.2 * lump) - BODY_LO) / (BODY_HI - BODY_LO))
@@ -347,7 +385,8 @@ def _smooth(z):
 
 @njit(cache=True, parallel=True)
 def _layer_terms_fast(dl, sig, aspect, ca, sa, ta, tn, arc, tw_w, dust, teal_bias, sat, sd, pink,
-                      teal, knot, knot_w, knot_white, kv):  # fmt: skip
+                      teal, knot, knot_w, knot_white, kv, edge):  # fmt: skip
+    # edge = (lobe, width, soft, margin, rag) in radians, then the knot's X, Y (lobe 0 = off)
     n = dl.shape[0]
     em = np.zeros((N_STEPS, n, 3))
     ab = np.zeros((N_STEPS, n))
@@ -360,6 +399,16 @@ def _layer_terms_fast(dl, sig, aspect, ca, sa, ta, tn, arc, tw_w, dust, teal_bia
         x, y = scale * dl[i, 0], scale * dl[i, 1]
         xr, yr = ca * x + sa * y, -sa * x + ca * y
         body = np.exp(-0.5 * ((xr / sig) ** 2 + (yr / (aspect * sig)) ** 2))
+        env = body  # the skip below uses the uncut envelope (the cut leaves faint wake/knot)
+        if edge[0] > 0.0:
+            bl = np.sqrt(edge[5] ** 2 + edge[6] ** 2)
+            ux, uy = edge[5] / bl, edge[6] / bl
+            along, across = x * ux + y * uy, -x * uy + y * ux
+            rag = _fbm(EDGE_FREQ * dl[i, 0] + 3.0, EDGE_FREQ * dl[i, 1] + 3.0,
+                       EDGE_FREQ * dl[i, 2] + 3.0, 3, sd + 1100)  # fmt: skip
+            tip = (bl + edge[3] - edge[0] * (1.0 - np.exp(-0.5 * (across / edge[1]) ** 2))
+                   + edge[4] * (2.0 * rag - 1.0))  # fmt: skip
+            body = body * (1.0 - _smooth((along - tip + edge[2]) / (2.0 * edge[2])))
         delta = 0.0
         sarc = 0.0
         tr = 0.0
@@ -380,7 +429,7 @@ def _layer_terms_fast(dl, sig, aspect, ca, sa, ta, tn, arc, tw_w, dust, teal_bia
             ka = np.arccos(min(max(dl[i, 0] * kv[0] + dl[i, 1] * kv[1] + dl[i, 2] * kv[2], -1.0),
                                1.0))  # fmt: skip
             kn = KNOT_SCALE * knot * np.exp(-0.5 * (ka / knot_w) ** 2)
-        if body < 1e-4 and tr < 1e-4 and kn < 1e-4 * KNOT_SCALE:  # nothing to march here
+        if env < 1e-4 and tr < 1e-4 and kn < 1e-4 * KNOT_SCALE:  # nothing to march here
             continue
         lump = _fbm(BODY_FREQ * dl[i, 0] + 5.0, BODY_FREQ * dl[i, 1] + 5.0,
                     BODY_FREQ * dl[i, 2] + 5.0, 3, sd + 900)  # fmt: skip
@@ -441,7 +490,17 @@ def layer_terms_fast(d: np.ndarray, cfg: BackdropConfig):
                              float(np.radians(cfg.trail_width_deg)), float(cfg.dust),
                              float(cfg.teal), float(cfg.saturation), int(cfg.seed), pink, teal,
                              float(cfg.knot), float(np.radians(cfg.knot_width_deg)),
-                             float(cfg.knot_white), _knot_dir(cfg, rot, ta))  # fmt: skip
+                             float(cfg.knot_white), _knot_dir(cfg, rot, ta),
+                             _edge_args(cfg, rot))  # fmt: skip
+
+
+def _edge_args(cfg: BackdropConfig, rot: np.ndarray) -> np.ndarray:
+    """_layer_terms_fast's edge: (lobe, width, soft, margin, rag) in radians, knot X, Y."""
+    if cfg.edge_lobe <= 0.0:
+        return np.zeros(7)
+    bx, by = _knot_xy(cfg, rot)
+    return np.array([*np.radians([cfg.edge_lobe, cfg.edge_width_deg, cfg.edge_soft_deg,
+                                  cfg.edge_margin_deg, cfg.edge_rag_deg]), bx, by])  # fmt: skip
 
 
 # --------------------------------------------------------------------------- the baked sky layer

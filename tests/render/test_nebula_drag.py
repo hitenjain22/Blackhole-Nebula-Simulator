@@ -154,3 +154,14 @@ def test_keep_fades_with_distance_moved():
     check("drag fade: kept below fade_from", 1.0, ND.keep(dm, p, [1000.0, 0, 0]), atol=0)
     check("drag fade: half way", 0.5, ND.keep(dm, p, [2750.0, 0, 0]), rtol=1e-12)
     check("drag fade: gone beyond fade_to", 0.0, ND.keep(dm, p, [5000.0, 0, 0]), atol=0)
+
+
+def test_box_distance():
+    """The distance to the map's box: 0 inside, the gap to the nearest face or edge outside
+    (the march's step cap, nebula_volume / nebula_layers step_limit)."""
+    dm = ND.DragMap(np.array([0.0, 0.0, 0.0]), 1.0, np.zeros((5, 4, 3, 3), np.float32), 1.0, 2.0)
+    hi = np.array([2.0, 3.0, 4.0])  # (n - 1) cell per axis, dims (3, 4, 5)
+    check("drag box: 0 inside", 0.0, ND.box_distance(dm, hi / 2), atol=0)
+    check("drag box: past a face", 1.5, ND.box_distance(dm, [1.0, 4.5, 2.0]), rtol=1e-12)
+    check("drag box: past an edge", math.hypot(3.0, 4.0),
+          ND.box_distance(dm, [-3.0, 1.0, 8.0]), rtol=1e-12)  # fmt: skip

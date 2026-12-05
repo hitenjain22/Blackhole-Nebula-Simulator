@@ -484,8 +484,16 @@ struct NebParams {
     drag_lo: vec4<f32>,  // the drag map (render/nebula_drag.py): lower node xyz, node spacing
     drag_n: vec4<u32>,   // nodes n0, n1, n2; 1 = on
     drag_fade: vec4<f32>,  // fade_from, fade_to, DRAG_STEP_DIV, -
+    layers: vec4<f32>,  // NEBL: rho_0, rho_1, rho_2 (the sheets), number of sheets
+    layers2: vec4<f32>,  // NEBL: H (each sheet within rho_k +- H), -, -, -
 };
-@group(0) @binding(23) var neb_tex: texture_3d<f32>;  // rgba16float (j RGB, alpha) x scale
+// #if NEBL
+// the sheets' maps (em RGB, ab) x scale, one array layer per sheet (2D: up to 8192 texels wide)
+@group(0) @binding(23) var neb_tex: texture_2d_array<f32>;
+// #else
+// rgba16float (j RGB, alpha) x scale
+@group(0) @binding(23) var neb_tex: texture_3d<f32>;
+// #endif
 @group(0) @binding(24) var<uniform> nbp: NebParams;
 @group(0) @binding(25) var drag_tex: texture_3d<f32>;  // rgba32float: X0 xyz per node
 const NEB_MACRO_MIP: i32 = 3;  // nebula_volume.MACRO_MIP: the occupancy grid
@@ -511,6 +519,70 @@ fn neb_coords(p: vec3<f32>) -> NebAt {  // nebula_volume.coords
     return at;
 }
 
+// #if NEBL
+// The painting's own layers as thin sheets round the eye (render/nebula_layers.py; DECISIONS
+// 2026-12-04): params lo = (X0, Y0, 0, fine step), d = (dX, dY, rho_max, w), n = (nx, ny, 1,
+// TAIL_MAX_STEPS), so neb_tail's sphere is rho <= rho_max; texture layer "number of sheets"
+// holds their shape (folds D_k / w, thickness factor).
+fn neb_bump(t: f32, w: f32) -> f32 {  // nebula_layers.bump
+    if (t < 0.0 || t > w) {
+        return 0.0;
+    }
+    let sn = sin(3.141592653589793 * t / w);
+    return 8.0 * sn * sn * sn * sn / (3.0 * w);
+}
+
+fn neb_field(p: vec3<f32>) -> vec4<f32> {  // nebula_layers.sample: per unit length
+    let at = neb_coords(p);
+    if (at.u.x < 0.0 || at.u.y < 0.0 || at.u.x > f32(nbp.n.x) || at.u.y > f32(nbp.n.y)) {
+        return vec4<f32>(0.0);
+    }
+    let nk = i32(nbp.layers.w);
+    var near = false;
+    for (var k = 0; k < nk; k++) {
+        near = near || abs(at.rho - nbp.layers[k]) <= nbp.layers2.x;
+    }
+    if (!near) {
+        return vec4<f32>(0.0);
+    }
+    let w = nbp.d.w;
+    let g = at.u.xy - vec2<f32>(0.5);
+    let fl = floor(g);
+    let i0 = vec2<i32>(fl);
+    let t = g - fl;
+    let hi = vec2<i32>(nbp.n.xy) - vec2<i32>(1);
+    var geo = vec4<f32>(0.0);  // the sheets' shape (layer nk): D_k / w, thickness factor
+    for (var b = 0; b < 2; b++) {
+        let wb = select(1.0 - t.y, t.y, b == 1);
+        for (var a = 0; a < 2; a++) {
+            let wa = select(1.0 - t.x, t.x, a == 1);
+            let ij = clamp(i0 + vec2<i32>(a, b), vec2<i32>(0), hi);
+            geo += wa * wb * textureLoad(neb_tex, ij, nk, 0);
+        }
+    }
+    let wk = w * geo.w;
+    var out = vec4<f32>(0.0);
+    for (var k = 0; k < nk; k++) {
+        let rk = nbp.layers[k] + w * geo[k];
+        let be = neb_bump(rk - at.rho, wk);
+        let ba = neb_bump(at.rho - rk, wk);
+        if (be == 0.0 && ba == 0.0) {
+            continue;
+        }
+        var m = vec4<f32>(0.0);
+        for (var b = 0; b < 2; b++) {
+            let wb = select(1.0 - t.y, t.y, b == 1);
+            for (var a = 0; a < 2; a++) {
+                let wa = select(1.0 - t.x, t.x, a == 1);
+                let ij = clamp(i0 + vec2<i32>(a, b), vec2<i32>(0), hi);
+                m += wa * wb * textureLoad(neb_tex, ij, k, 0);
+            }
+        }
+        out += vec4<f32>(m.xyz * be, m.w * ba);
+    }
+    return out / nbp.eye.w;
+}
+// #else
 fn neb_inside(u: vec3<f32>) -> bool {
     return all(u >= vec3<f32>(0.0)) && all(u <= vec3<f32>(nbp.n.xyz));
 }
@@ -539,12 +611,25 @@ fn neb_sample(u: vec3<f32>) -> vec4<f32> {  // nebula_volume.sample: per unit le
     return acc / nbp.eye.w;
 }
 
+fn neb_field(p: vec3<f32>) -> vec4<f32> {
+    return neb_sample(neb_coords(p).u);
+}
+// #endif
+
 fn drag_inside(p: vec3<f32>) -> bool {  // nebula_drag.inside
     if (nbp.drag_n.w == 0u) {
         return false;
     }
     let f = (p - nbp.drag_lo.xyz) / nbp.drag_lo.w;
     return all(f >= vec3<f32>(0.0)) && all(f <= vec3<f32>(nbp.drag_n.xyz) - vec3<f32>(1.0));
+}
+
+fn drag_gap(p: vec3<f32>) -> f32 {  // nebula_drag.box_distance (3e38 without a map)
+    if (nbp.drag_n.w == 0u) {
+        return 3.0e38;
+    }
+    let hi = nbp.drag_lo.xyz + (vec3<f32>(nbp.drag_n.xyz) - vec3<f32>(1.0)) * nbp.drag_lo.w;
+    return length(max(max(nbp.drag_lo.xyz - p, p - hi), vec3<f32>(0.0)));
 }
 
 fn drag_source(p: vec3<f32>) -> vec3<f32> {  // nebula_drag.source
@@ -574,35 +659,60 @@ fn drag_keep(p: vec3<f32>, q: vec3<f32>) -> f32 {  // nebula_drag.keep
     return 1.0 - z * z * (3.0 - 2.0 * z);
 }
 
+// #if NEBL
+fn neb_step(p: vec3<f32>) -> f32 {  // nebula_layers.step_limit
+    let fine = nbp.lo.w;
+    if (drag_inside(p)) {
+        return fine;
+    }
+    let rho = length(p - nbp.eye.xyz);
+    let h = nbp.layers2.x;
+    var gap = drag_gap(p);  // moved material can lie off the sheets
+    for (var k = 0; k < i32(nbp.layers.w); k++) {
+        let lo_s = nbp.layers[k] - h;
+        let hi_s = nbp.layers[k] + h;
+        if (rho >= lo_s && rho <= hi_s) {
+            return fine;
+        }
+        gap = min(gap, select(rho - hi_s, lo_s - rho, rho < lo_s));
+    }
+    return max(gap, fine);
+}
+// #else
 fn neb_step(p: vec3<f32>) -> f32 {  // nebula_volume.step_limit
     let at = neb_coords(p);
     let r_lo = nbp.lo.z;
     let r_hi = nbp.lo.z + f32(nbp.n.z) * nbp.d.z;
     let vox = min(nbp.d.z, max(at.rho, r_lo) * min(nbp.d.x, nbp.d.y));
     let half_macro = 0.5 * nbp.d.w * vox;
+    let fine = nbp.lo.w * vox / nbp.drag_fade.z;
     if (drag_inside(p)) {
-        return nbp.lo.w * vox / nbp.drag_fade.z;
+        return fine;
     }
+    let cap = max(drag_gap(p), fine);  // no step past the drag map's box
     if (at.rho < r_lo || at.rho > r_hi) {  // half a voxel short of the shell's face
-        return max(max(r_lo - at.rho - 0.5 * nbp.d.z, at.rho - r_hi - 0.5 * nbp.d.z), half_macro);
+        return min(max(max(r_lo - at.rho - 0.5 * nbp.d.z, at.rho - r_hi - 0.5 * nbp.d.z),
+                       half_macro), cap);
     }
     if (!neb_inside(at.u)) {
-        return half_macro;
+        return min(half_macro, cap);
     }
     let mm = i32(nbp.d.w);
     let mc = min(vec3<i32>(at.u) / mm, vec3<i32>(nbp.n.xyz) / mm - vec3<i32>(1));
     let occupied = textureLoad(neb_tex, mc, NEB_MACRO_MIP).r > 0.0;
-    return select(half_macro, nbp.lo.w * vox, occupied);
+    return min(select(half_macro, nbp.lo.w * vox, occupied), cap);
 }
+
+// #endif
 
 fn neb_add(mid: vec3<f32>, ds: f32, st_in: MarchState) -> MarchState {  // nebula_step
     var st = st_in;
     var f: vec4<f32>;
     if (drag_inside(mid)) {  // nebula_volume.sample_dragged
         let q = drag_source(mid);
-        f = neb_sample(neb_coords(q).u) * drag_keep(mid, q);
+        f = neb_field(q) * drag_keep(mid, q);
     } else {
-        f = neb_sample(neb_coords(mid).u);
+        f = neb_field(mid);
     }
     if (any(f != vec4<f32>(0.0))) {
         let a = f.w * ds;

@@ -260,6 +260,16 @@ def inside(dm: DragMap, p) -> bool:
     return bool(0.0 <= f[0] <= n0 - 1 and 0.0 <= f[1] <= n1 - 1 and 0.0 <= f[2] <= n2 - 1)
 
 
+def box_distance(dm: DragMap, p) -> float:
+    """Distance from p to the map's box (0 inside): a ray from p travels at least this far
+    before any moved material, so the march's steps outside the box may be this long and no
+    longer (nebula_volume.step_limit, nebula_layers.step_limit; the shader's drag_gap)."""
+    p = np.asarray(p, float)
+    hi = dm.lo + (np.array(dm.dims) - 1) * dm.cell
+    out = np.maximum(np.maximum(dm.lo - p, p - hi), 0.0)
+    return math.sqrt(float(out @ out))
+
+
 def keep(dm: DragMap, p, x0) -> float:
     """1 - smoothstep((|p - X0| - fade_from) / (fade_to - fade_from)): material that moved far
     fades away (module notes)."""

@@ -28,8 +28,11 @@ def test_fast_matches_reference():
                             angle_deg=10.0, trail_from=(38.0, -13.0), trail_to=(85.0, -24.0),
                             trail_width_deg=3.5, knot=2.0, knot_width_deg=5.0,
                             knot_at=(50.0, -15.0))  # fmt: skip
+    import dataclasses
+
+    edge = dataclasses.replace(wake, edge_lobe=8.0, edge_width_deg=5.0, edge_rag_deg=1.5)
     for cfg in (B.BackdropConfig(), B.BackdropConfig(teal=0.4, dust=2.0, saturation=1.0, seed=3),
-                wake):  # fmt: skip
+                wake, edge):  # fmt: skip
         d = _near_centre(cfg, 300)
         if cfg.trail_from is not None:  # and directions round the wake's path
             rng = np.random.default_rng(2)
@@ -197,3 +200,35 @@ def test_bake_with_clarity_normalized(tmp_path, monkeypatch):
     cum = np.cumsum(w[order]) / w.sum()
     check("bake with clarity: 99.5th percentile luminance", 1.0,
           float(lum[order][np.searchsorted(cum, 0.995)]), rtol=1e-12)  # fmt: skip
+
+
+def test_edge_ends_the_cloud_at_the_ball():
+    """edge_lobe (Hiten 2026-12-04: the ball comes from the cloud's left-most edge): no cloud
+    past the ball along its line, cloud just inside it, and the edge recedes beside it (the ball
+    is the tip of a lobe). No knot, so only the cloud's own gas lights."""
+    kw = dict(centre_az_deg=15.0, centre_elev_deg=-8.0, size_deg=40.0, aspect=0.8,
+              knot_at=(49.6, -15.6))  # fmt: skip
+    cut = B.BackdropConfig(**kw, edge_lobe=10.0, edge_width_deg=4.0, edge_soft_deg=1.0,
+                           edge_margin_deg=1.0)  # fmt: skip
+    plain = B.BackdropConfig(**kw)
+    rot = B._frame(cut)
+    bx, by = B._knot_xy(cut, rot)
+    u = np.array([bx, by]) / np.hypot(bx, by)
+    perp = np.array([-u[1], u[0]])
+
+    def dirs(along_deg, across_deg, n=400):
+        """n directions scattered within 0.5 deg of a point (along, across) from the ball."""
+        rng = np.random.default_rng(int(along_deg * 10 + across_deg * 1000) % 2**31)
+        xy = (np.array([bx, by]) + np.radians(along_deg) * u + np.radians(across_deg) * perp
+              + np.radians(0.5) * rng.normal(size=(n, 2)))  # fmt: skip
+        th = np.hypot(xy[:, 0], xy[:, 1])
+        v = np.stack([xy[:, 0] * np.sin(th) / th, xy[:, 1] * np.sin(th) / th, np.cos(th)], 1)
+        return v @ rot
+
+    lum = lambda c, d: float((B.radiance_fast(d, c) @ B.LUMA).mean())  # noqa: E731
+    past, inside, beside = dirs(4.0, 0.0), dirs(-4.0, 0.0), dirs(-4.0, 12.0)
+    check("edge: nothing past the ball", 0.0, lum(cut, past), atol=0)
+    check("edge: the cloud just inside the ball (as without the cut)", lum(plain, inside),
+          lum(cut, inside), rtol=1e-9)  # fmt: skip
+    check("edge: cut back beside the ball (lobe; < 5% of no cut)", True,
+          lum(cut, beside) < 0.05 * lum(plain, beside))  # fmt: skip

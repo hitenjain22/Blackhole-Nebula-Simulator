@@ -148,7 +148,12 @@ STAR_SETTINGS = {"mode": "cube", "n_stars": 100_000, "brightness": 1.0, "gamma":
                  "backdrop_seed": 11, "backdrop_aspect": 0.6, "backdrop_angle": 0.0,
                  "backdrop_trail": [], "backdrop_trail_width": 3.0, "backdrop_knot": 0.0,
                  "backdrop_knot_width": 4.0, "backdrop_knot_white": 0.6,
-                 "backdrop_knot_at": [], "backdrop_clarity": 0.0}  # fmt: skip
+                 "backdrop_knot_at": [], "backdrop_clarity": 0.0, "backdrop_edge_lobe": 0.0,
+                 "backdrop_edge_width": 6.0, "backdrop_edge_soft": 2.0,
+                 "backdrop_edge_margin": 1.5, "backdrop_edge_rag": 0.0}  # fmt: skip
+# backdrop_edge_* (Hiten 2026-12-04: the ball "needs to come from the left most edge of the
+# nebula"): the cloud cut just past the ball (backdrop_knot_at) along a soft, ragged edge that
+# recedes by edge_lobe deg beside it (backdrop.BackdropConfig edge_*; 0 = no cut)
 # band_style "classic" (milestone) or "galaxy" (bulge, dust lanes, star clouds, faint colours;
 # starfield.galaxy_band); band_colour: scales the galaxy band's faint colours (0 = grey)
 # backdrop "nebula" (Hiten 2026-11-27): the painted backdrop nebula baked into the sky
@@ -199,7 +204,16 @@ NEBULA_VOLUME_SETTINGS = {"on": 1, "eye": [], "blob": [5000.0, 0.0, 0.0], "front
                           "drag_stop_day": 92.0, "arm": 0, "arm_root": [34.0, -12.0, 1000.0],
                           "arm_bend": [0.0, 0.0, 0.0], "arm_r_root": 600.0, "arm_r_tip": 110.0,
                           "arm_gain": 1.0, "arm_carve": 8.0, "knot_gain": 1.0,
-                          "arm_wobble": 0.0, "model": "painted"}  # fmt: skip
+                          "arm_wobble": 0.0, "model": "painted", "layers_spacing": 1500.0,
+                          "layers_width": 700.0, "layers_texel": 0.09, "layers_ball_sheet": 0,
+                          "layers_wave": 0.0, "layers_thick": 0.0,
+                          "layers_wave_deg": 4.0}  # fmt: skip
+# model "layers" (Hiten 2026-12-04: the old pink painting "exactly but just make it 3D";
+# render/nebula_layers.py): the painting's own layers as thin sheets round the eye, the first
+# holding the blob; layers_spacing / layers_width (code lengths) / layers_texel (deg);
+# layers_ball_sheet (which sheet holds the blob), layers_wave / _thick / _wave_deg (folds and
+# thickness, nebula_layers.LayersConfig); only eye,
+# blob and the drag settings of this table apply, the look is the [stars] backdrop's.
 # model: "painted" (the painted backdrop's recipe, nebula_volume.py) or "hii" (Nebula v2: the
 # star-lit nebula of render/nebula_hii.py, its settings in the shot's [nebula_hii] table: any
 # nebula_hii.HiiConfig field; voxel / voxel_depth / clarity / drag / eye still from here).
@@ -571,8 +585,12 @@ class Shot:
                     raise ShotError(
                         '[nebula_volume] needs [stars] backdrop = "nebula" (its recipe)'
                     )
-                if nv["model"] not in ("painted", "hii"):
-                    raise ShotError('[nebula_volume]: model = "painted" or "hii"')
+                if nv["model"] not in ("painted", "hii", "layers"):
+                    raise ShotError('[nebula_volume]: model = "painted", "hii" or "layers"')
+                half = nv["layers_width"] * (1 + nv["layers_wave"] + nv["layers_thick"])
+                if nv["model"] == "layers" and nv["layers_spacing"] < 2 * half:
+                    raise ShotError("[nebula_volume]: layers_spacing must be >= 2 layers_width "
+                                    "(1 + layers_wave + layers_thick)")
                 if self.nebula_hii is not None:
                     from nebula.render.nebula_hii import HiiConfig
 
@@ -615,6 +633,10 @@ class Shot:
                 raise ShotError("[stars]: backdrop_knot >= 0, _knot_width > 0, _knot_white 0-1")
             if len(st["backdrop_knot_at"]) not in (0, 2):
                 raise ShotError("[stars]: backdrop_knot_at must be [] or [az, elev]")
+            if float(st["backdrop_edge_lobe"]) > 0 and len(st["backdrop_knot_at"]) != 2:
+                raise ShotError("[stars] backdrop_edge_lobe needs backdrop_knot_at (the ball)")
+            if min(float(st["backdrop_edge_width"]), float(st["backdrop_edge_soft"])) <= 0:
+                raise ShotError("[stars] backdrop_edge_width and _soft must be > 0")
             if not 0 <= float(st["backdrop_clarity"]) <= 1:
                 raise ShotError("[stars]: backdrop_clarity must be 0-1")
             if st["mode"] == "points" and self.colour != "true":

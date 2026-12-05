@@ -688,21 +688,27 @@ def step_limit(vol: Volume, p, drag=None) -> float:
     an occupied macro cell; half a macro cell in an empty one or beside the box (its PAD and
     the dilation keep that safe); and outside the box's depth range, the distance to it less
     half a voxel (a ray never lands on the shell's face, where the rule would flip on the last
-    bit of rho and the copies could step differently: tests/render/test_nebula_volume.py)."""
+    bit of rho and the copies could step differently: tests/render/test_nebula_volume.py).
+    With a drag map, never past its box's nearest point (nebula_drag.box_distance; at least
+    the in-box step): material moved out of the box would otherwise be stepped over."""
     u, v, w, rho = coords(vol, p)
     nx, ny, nr = vol.dims
     r_lo, r_hi = vol.lo[2], vol.lo[2] + nr * vol.d[2]
     vox = min(vol.d[2], max(rho, r_lo) * min(vol.d[0], vol.d[1]))
     half_macro = 0.5 * MACRO * vox
-    if drag is not None and nebula_drag.inside(drag, p):
-        return NEB_STEP * vox / DRAG_STEP_DIV
+    fine = NEB_STEP * vox / DRAG_STEP_DIV
+    cap = math.inf  # moved material can lie outside the box: no step past the drag map's box
+    if drag is not None:
+        if nebula_drag.inside(drag, p):
+            return fine
+        cap = max(nebula_drag.box_distance(drag, p), fine)
     if rho < r_lo or rho > r_hi:  # stop half a voxel short of the shell: never on its face
-        return max(r_lo - rho - 0.5 * vol.d[2], rho - r_hi - 0.5 * vol.d[2], half_macro)
+        return min(max(r_lo - rho - 0.5 * vol.d[2], rho - r_hi - 0.5 * vol.d[2], half_macro), cap)
     if not _inside(vol, u, v, w):
-        return half_macro
+        return min(half_macro, cap)
     m = vol.macro[min(int(w) // MACRO, nr // MACRO - 1), min(int(v) // MACRO, ny // MACRO - 1),
                   min(int(u) // MACRO, nx // MACRO - 1)]  # fmt: skip
-    return NEB_STEP * vox if m > 0.0 else half_macro
+    return min(NEB_STEP * vox if m > 0.0 else half_macro, cap)
 
 
 def one_minus_exp_over_x(x: float) -> float:
@@ -907,11 +913,14 @@ def colour_at(vol: Volume, fin: Finish, centre, radius: float, n: int = 400) -> 
     """The nebula's own colour round ``centre`` (render frame): the mean emission over n seeded
     points in a ball of ``radius``, finished as on screen (finish_pixel: the clarity grade
     strengthens its colour), as linear sRGB of luminance 1 (the target of gas_frames'
-    neb_tint)."""
+    neb_tint). ``vol``: a Volume or nebula_layers.Layers."""
     rng = np.random.default_rng(20261130)
     pts = rng.normal(size=(n, 3))
     pts *= (radius * rng.random(n) ** (1.0 / 3.0) / np.linalg.norm(pts, axis=1))[:, None]
-    j = np.mean([sample(vol, np.asarray(centre, float) + q)[:3] for q in pts], axis=0)
+    from nebula.render import nebula_layers
+
+    samp = nebula_layers.sample if isinstance(vol, nebula_layers.Layers) else sample
+    j = np.mean([samp(vol, np.asarray(centre, float) + q)[:3] for q in pts], axis=0)
     rgb = finish_pixel(j, fin)
     y = float(rgb @ LUMA)
     if y <= 0.0:
