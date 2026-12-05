@@ -558,23 +558,6 @@ def _world(gm: Geometry, xa, ya, rho) -> np.ndarray:
     return gm.eye + (_angles_to_dirs(xa, ya) @ gm.rot) * np.asarray(rho)[..., None]
 
 
-def _bounds(bcfg: BackdropConfig, vcfg: VolumeConfig, gm: Geometry):
-    """(lo, hi) of (X, Y, rho) holding everything above BOUND_FRACTION of the peak (coarse
-    search over a hemisphere about the centre direction and the slab's depth range)."""
-    n, nr = 160, 120
-    xs = np.linspace(-np.pi / 2 * 1.4, np.pi / 2 * 1.4, n)
-    r_lo = max(gm.rho_f - gm.edge, gm.rho_blob) - CUT_SIGMA * max(gm.s_w, gm.s_k)
-    r_hi = gm.rho_b + gm.edge + CUT_SIGMA * gm.s_k
-    rs = np.linspace(max(r_lo, 1.0), r_hi, nr)
-    xa, ya, rr = np.meshgrid(xs, xs, rs, indexing="ij")
-    f = field_fast(_world(gm, xa, ya, rr).reshape(-1, 3), bcfg, vcfg)
-    lum = f[:, :3] @ LUMA
-    sel = (lum > BOUND_FRACTION * lum.max()) | (f[:, 3] > BOUND_FRACTION * f[:, 3].max())
-    step = np.array([xs[1] - xs[0], xs[1] - xs[0], rs[1] - rs[0]])
-    pts = np.stack([xa.ravel()[sel], ya.ravel()[sel], rr.ravel()[sel]], axis=1)
-    return pts.min(0) - step, pts.max(0) + step  # one search cell of margin
-
-
 def _cache_key(bcfg: BackdropConfig, vcfg: VolumeConfig) -> str:
     blob = repr((sorted(asdict(bcfg).items()), sorted(asdict(vcfg).items()))).encode()
     return hashlib.sha256(blob + Path(__file__).read_bytes()).hexdigest()[:16]
@@ -583,13 +566,45 @@ def _cache_key(bcfg: BackdropConfig, vcfg: VolumeConfig) -> str:
 def bake(bcfg: BackdropConfig, vcfg: VolumeConfig) -> Volume:
     """The volume of these settings (cached on disk, keyed by both configs and this file)."""
     gm = geometry(bcfg, vcfg)
-    path = CACHE / f"{_cache_key(bcfg, vcfg)}.npz"
+    return bake_field(lambda x: field_fast(x, bcfg, vcfg), gm.eye, gm.rot, _bounds_rho(gm),
+                      vcfg.voxel / gm.rho_blob, vcfg.voxel_depth, gm.length,
+                      _cache_key(bcfg, vcfg))  # fmt: skip
+
+
+def _bounds_rho(gm: Geometry) -> tuple[float, float]:
+    """The painted model's depth range to search for its extent (the slab, the wake, the knot)."""
+    r_lo = max(gm.rho_f - gm.edge, gm.rho_blob) - CUT_SIGMA * max(gm.s_w, gm.s_k)
+    return max(r_lo, 1.0), gm.rho_b + gm.edge + CUT_SIGMA * gm.s_k
+
+
+def bounds_of(field, eye, rot, rho_range, n_ang: int = 160, n_rho: int = 120):
+    """(lo, hi) of (X, Y, rho) holding everything above BOUND_FRACTION of the peak j or alpha
+    of ``field`` (world points (n, 3) -> (n, 4)): a coarse search over a hemisphere (1.4 x)
+    about the frame's +z and the depth range, plus one search cell of margin."""
+    xs = np.linspace(-np.pi / 2 * 1.4, np.pi / 2 * 1.4, n_ang)
+    rs = np.linspace(rho_range[0], rho_range[1], n_rho)
+    xa, ya, rr = np.meshgrid(xs, xs, rs, indexing="ij")
+    pts = np.asarray(eye) + (_angles_to_dirs(xa, ya) @ np.asarray(rot)) * rr[..., None]
+    f = field(pts.reshape(-1, 3))
+    lum = f[:, :3] @ LUMA
+    sel = (lum > BOUND_FRACTION * lum.max()) | (f[:, 3] > BOUND_FRACTION * f[:, 3].max())
+    step = np.array([xs[1] - xs[0], xs[1] - xs[0], rs[1] - rs[0]])
+    got = np.stack([xa.ravel()[sel], ya.ravel()[sel], rr.ravel()[sel]], axis=1)
+    return got.min(0) - step, got.max(0) + step
+
+
+def bake_field(field, eye, rot, rho_range, voxel_angle: float, voxel_depth: float, scale: float,
+               key: str) -> Volume:  # fmt: skip
+    """Bake ``field`` (world points (n, 3) -> (n, 4): j RGB and alpha per unit length, times
+    ``scale``) into an eye-centred Volume (module notes), cached under ``key`` (callers include
+    their settings and source in it)."""
+    eye, rot = np.asarray(eye, float), np.asarray(rot, float)
+    path = CACHE / f"{key}.npz"
     if path.exists():
         z = np.load(path)
-        return Volume(z["data"], z["macro"], gm.eye, gm.rot, z["lo"], z["d"], gm.length)
-    lo, hi = _bounds(bcfg, vcfg, gm)
-    da = vcfg.voxel / gm.rho_blob
-    d = np.array([da, da, vcfg.voxel_depth])
+        return Volume(z["data"], z["macro"], eye, rot, z["lo"], z["d"], float(scale))
+    lo, hi = bounds_of(field, eye, rot, rho_range)
+    d = np.array([voxel_angle, voxel_angle, voxel_depth])
     n = np.ceil((hi - lo) / d).astype(int) + 2 * PAD
     n = (n + MACRO - 1) // MACRO * MACRO  # whole macro cells
     lo = lo - PAD * d
@@ -598,16 +613,16 @@ def bake(bcfg: BackdropConfig, vcfg: VolumeConfig) -> Volume:
     xa, ya = np.meshgrid(
         lo[0] + (np.arange(nx) + 0.5) * d[0], lo[1] + (np.arange(ny) + 0.5) * d[1]
     )  # fmt: skip  (ny, nx)
+    dirs = _angles_to_dirs(xa, ya) @ rot
     for k in range(nr):  # one rho shell at a time (memory)
         rho = lo[2] + (k + 0.5) * d[2]
-        f = field_fast(_world(gm, xa, ya, np.full(xa.shape, rho)).reshape(-1, 3), bcfg, vcfg)
-        data[k] = f.reshape(ny, nx, 4)
+        data[k] = field((eye + dirs * rho).reshape(-1, 3)).reshape(ny, nx, 4)
     if not np.all(np.isfinite(data)):
         raise ValueError("nebula volume overflows float16")
     macro = occupancy(data.astype(np.float32))
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savez(path, data=data, macro=macro, lo=lo, d=d)
-    return Volume(data, macro, gm.eye, gm.rot, lo, d, gm.length)
+    return Volume(data, macro, eye, rot, lo, d, float(scale))
 
 
 def occupancy(data: np.ndarray) -> np.ndarray:

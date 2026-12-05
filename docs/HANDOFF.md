@@ -23,6 +23,28 @@ exact after every step (what runs, what's uncommitted, what's next).
 
 ## 0. RESUME HERE (live status; update after every step)
 
+### UPDATE 2026-12-04 16:50 PST (Friday): Hiten back ("continue with anything that needs to be done
+... perfectly with no mistakes"). No other session ran since the pause (no new commits). All 3 VMs
+are TERMINATED. **R7 FINISHED ALL 4 STAGES** (Hiten OK'd a 5-min boot to check, "yes, check R7";
+VM stopped again right after): S3 ended 2026-12-02 18:36 UTC (dump 1059, t 962,560), S4 ended
+2026-12-04 02:33 UTC (dump 1219, t 1,290,240), "R7 DONE". 1,220 dumps (main100k_00000-01219),
+12 GB, on nebula-sim-2's disk (~/runs_ph/R7_spin30_mach2_100k; disk 95% full, 3.3 GB free). ~3.1
+days of VM time (~$25). NOT yet copied to the bucket or the Mac, not converted, not in any shot:
+moving 12 GB needs the VM on again (ask Hiten; cost is small but ask). Booting a VM needs his OK
+(the safety classifier blocks it otherwise).
+**16:58 Hiten: "do anything and whatever you need to, go for it"** -> VM nebula-sim-2 STARTED
+(16:58) to download R7's raw dumps to the Mac: `rsync -a --exclude phantom --exclude '*.tmp'
+nebula-sim-2.us-central1-b.project-f6231423-0846-4084-823:runs_ph/R7_spin30_mach2_100k/
+runs/phantom_raw/R7_spin30_mach2_100k/` (after `gcloud compute config-ssh`). STOP THE VM WHEN
+IT ENDS (`gcloud compute instances stop nebula-sim-2 --zone us-central1-b --project ...`).
+DONE 17:20: all 1,220 dumps + cloud.in, manifest.json, stages.log, run.out, .ev files are in
+runs/phantom_raw/R7_spin30_mach2_100k (11 GB; first try copied nothing: zsh's $H:r modifier,
+AI_LOG); VM STOPPED again (all 3 VMs TERMINATED). VM time today ~25 min. Then
+convert on the Mac (VM disk has only 3.3 GB free): `uv run --with sarracen --with scikit-learn
+python scripts/ph_to_snapshots.py runs/phantom_raw/R7_spin30_mach2_100k R7_spin30_mach2_100k`
+(-> runs/R7_spin30_mach2_100k/snapshots, ~5 GB). Now: full suite running on the Mac
+(resume step 1), then commit, then Nebula v2 look improvements and a clip.
+
 ### SNAPSHOT 2026-12-01 16:00 PST (Tuesday) - PAUSED. Read all of this before doing anything.
 
 **What Hiten asked last (2026-12-01 ~12:40):** keep this file SUPER accurate and in depth (he may

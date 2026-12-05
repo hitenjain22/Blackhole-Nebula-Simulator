@@ -199,7 +199,10 @@ NEBULA_VOLUME_SETTINGS = {"on": 1, "eye": [], "blob": [5000.0, 0.0, 0.0], "front
                           "drag_stop_day": 92.0, "arm": 0, "arm_root": [34.0, -12.0, 1000.0],
                           "arm_bend": [0.0, 0.0, 0.0], "arm_r_root": 600.0, "arm_r_tip": 110.0,
                           "arm_gain": 1.0, "arm_carve": 8.0, "knot_gain": 1.0,
-                          "arm_wobble": 0.0}  # fmt: skip
+                          "arm_wobble": 0.0, "model": "painted"}  # fmt: skip
+# model: "painted" (the painted backdrop's recipe, nebula_volume.py) or "hii" (Nebula v2: the
+# star-lit nebula of render/nebula_hii.py, its settings in the shot's [nebula_hii] table: any
+# nebula_hii.HiiConfig field; voxel / voxel_depth / clarity / drag / eye still from here).
 # arm (Hiten 2026-11-30: the ball at the tip of a nebula arm reaching out): arm_root [az, elev,
 # distance behind the blob] (az, elev from the eye), arm_bend: control point offset, radii at the
 # root and tip, arm_gain: brightness, arm_carve (deg): the body cut away round the blob
@@ -455,6 +458,8 @@ class Shot:
     nebula3d: dict | None = None  # [nebula3d]: the real 3D nebula arm (render/nebula3d.py)
     # [nebula_volume]: the painted backdrop made 3D (NEBULA_VOLUME_SETTINGS); None = off
     nebula_volume: dict | None = None
+    # [nebula_hii]: Nebula v2 settings (render/nebula_hii.HiiConfig) when model = "hii"
+    nebula_hii: dict | None = None
 
     def disc_r_in(self) -> float:
         """The inner disc's inner edge: [disc] r_in, or the ISCO of the shot's spin."""
@@ -516,6 +521,7 @@ class Shot:
             nebula_keys=d.get("nebula_keys"),
             nebula3d=d.get("nebula3d"),
             nebula_volume=d.get("nebula_volume"),
+            nebula_hii=d.get("nebula_hii"),
         )  # fmt: skip
         shot.validate()
         return shot
@@ -565,6 +571,14 @@ class Shot:
                     raise ShotError(
                         '[nebula_volume] needs [stars] backdrop = "nebula" (its recipe)'
                     )
+                if nv["model"] not in ("painted", "hii"):
+                    raise ShotError('[nebula_volume]: model = "painted" or "hii"')
+                if self.nebula_hii is not None:
+                    from nebula.render.nebula_hii import HiiConfig
+
+                    bad = set(self.nebula_hii) - set(HiiConfig.__dataclass_fields__)
+                    if bad:
+                        raise ShotError(f"[nebula_hii]: unknown settings {sorted(bad)}")
                 if len(nv["eye"]) not in (0, 3) or len(nv["blob"]) != 3:
                     raise ShotError("[nebula_volume]: eye = [] or [x, y, z]; blob = [x, y, z]")
                 for key in ("depth", "edge", "voxel", "voxel_depth", "stretch", "gain"):

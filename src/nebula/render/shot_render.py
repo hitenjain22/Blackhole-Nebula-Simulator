@@ -582,7 +582,14 @@ class ShotRenderer:
                                    arm_carve=float(nv["arm_carve"]),
                                    knot_gain=float(nv["knot_gain"]),
                                    arm_wobble=float(nv["arm_wobble"]))  # fmt: skip
-            vol = NV.bake(backdrop_config(self.stars), vcfg)
+            if nv["model"] == "hii":  # Nebula v2 (render/nebula_hii.py)
+                from nebula.render import nebula_hii as NH
+
+                hd = {k: (tuple(v) if isinstance(v, list) else v)
+                      for k, v in (self.shot.nebula_hii or {}).items()}  # fmt: skip
+                vol = NH.bake(NH.HiiConfig(**hd), vcfg.eye, vcfg.voxel, vcfg.voxel_depth)
+            else:
+                vol = NV.bake(backdrop_config(self.stars), vcfg)
             fin = NV.finish_constants(vol, self._sky_level, vcfg.clarity)
             print(f"  3D nebula: {vol.dims} voxels, {vol.data.nbytes / 1e6:.0f} MB, "
                   f"k1 {fin.k1:.3g}, k2 {fin.k2:.3g}", flush=True)  # fmt: skip
